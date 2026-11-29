@@ -1,0 +1,54 @@
+{
+  "name": "LogicStudio Pro",
+  "slug": "logicstudio-pro",
+  "author": "Alejandro Arbós Gómez",
+  "short_description": "Simulador lógico digital de 1 a 64 bits con LogicScript v2, VGA RGB332, DOOM 3D, Academia desde 0 y 144 bloques.",
+  "what_it_does": "LogicStudio Pro (Beta 0.4) es un laboratorio interactivo de electrónica digital y arquitectura de computadores en tiempo real. Incluye 144 componentes escalables de 1 a 64 bits (ALUs, memorias RAM/ROM con editor visual Hex/DOOM/partitura, pantallas VGA 64×48 y LCD, audio WebAudio y raycaster DOOM 3D), además de un lenguaje propio (LogicScript v2) con prompt para IA, Modo Aprendizaje desde 0 (10 lecciones), 32 retos con validación automática, agrupación visual, cables articulados y formato nativo .lspro.",
+  "tool": "AI Studio",
+  "stack": [
+    "React",
+    "TypeScript",
+    "Vite",
+    "Tailwind CSS",
+    "Canvas 2D"
+  ],
+  "type": "web",
+  "tags": [
+    "simulador",
+    "electronica",
+    "arquitectura",
+    "educativo",
+    "herramienta"
+  ],
+  "fork_of": "",
+  "pinned": true,
+  "needs_feedback": true,
+  "feedback_note": "Probar la herramienta, reportar bugs y, sobre todo, aportar nuevas ideas y necesidades para la app.",
+  "links": {
+    "demo": "https://logicstudio-pro.ai.studio",
+    "download": "",
+    "extra": ""
+  },
+  "screenshots": [
+    "capturas/cover.png",
+    "capturas/captura-2.png",
+    "capturas/captura-3.png"
+  ],
+  "cover": "capturas/cover.png",
+  "status_override": "activo",
+  "license": "MIT",
+  "created_at": "2026-11-27T10:53:00Z",
+  "updated_at": "2026-11-29T19:40:00Z",
+  "changelog": [
+    {
+      "date": "2026-11-29 19:40",
+      "author": "Alejandro Arbós Gómez",
+      "summary": "Estabilización Beta 0.4 para publicación abierta: saneamiento estricto al importar .lspro/autoguardado, corrección de ANIM32_GPU manual, prompt IA exacto, topbar y móvil pulidos, suite de 33 tests unitarios + 4 E2E y documentación completa."
+    },
+    {
+      "date": "2026-11-27 10:53",
+      "author": "Alejandro Arbós Gómez",
+      "summary": "Versión inicial Beta 0.4 con arquitectura 1-64 bits, 144 componentes, LogicScript v2, Academia desde 0, 32 retos, programador RAM/ROM (Hex/DOOM/TONE_GEN), agrupación de bloques, cables articulados, formato .lspro, Túnel 3D VGA, DOOM 3D y animación de 32 escenas."
+    }
+  ]
+}

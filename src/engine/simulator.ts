@@ -2493,6 +2493,8 @@ export function evaluateSequentialEdges(compList: LogicComponent[]): boolean {
             st.animStep = 0;
             st.animPx = 0;
             st.animPy = 0;
+            st.animLastScene = curScene;
+            st.animLastSubFrame = -1;
           }
           const curStep = (st.animStep as number) || 0;
           const subFrame = SUBFRAME_SEQ[curStep % SUBFRAME_SEQ.length];

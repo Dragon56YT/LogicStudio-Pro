@@ -4,6 +4,7 @@ import {
   LogicComponent,
   PinDef,
   SubNetlistState,
+  Wire,
   WorldPin,
   deserializeCircuitData,
   genId,
@@ -1918,6 +1919,159 @@ export function syncComponentPins(comp: LogicComponent, customICs: CustomICDef[]
   }
 
   comp.pins = pins;
+}
+
+const KNOWN_COMPONENT_TYPES = new Set(COMPONENT_CATALOG.map(c => c.type));
+
+export function sanitizeCircuitGraph(input: {
+  components?: unknown[];
+  wires?: unknown[];
+  customICs?: unknown[];
+}): {
+  components: LogicComponent[];
+  wires: Wire[];
+  customICs: CustomICDef[];
+} {
+  const rawICs = Array.isArray(input.customICs) ? input.customICs : [];
+  const validCustomICs: CustomICDef[] = rawICs.filter(
+    (ic): ic is CustomICDef =>
+      Boolean(ic) &&
+      typeof ic === 'object' &&
+      !Array.isArray(ic) &&
+      typeof (ic as CustomICDef).id === 'string' &&
+      typeof (ic as CustomICDef).name === 'string' &&
+      Array.isArray((ic as CustomICDef).inputs) &&
+      Array.isArray((ic as CustomICDef).outputs) &&
+      Boolean((ic as CustomICDef).netlist) &&
+      typeof (ic as CustomICDef).netlist === 'object' &&
+      Array.isArray((ic as CustomICDef).netlist.components) &&
+      Array.isArray((ic as CustomICDef).netlist.wires)
+  );
+
+  const rawComps = Array.isArray(input.components) ? input.components : [];
+  const validComps: LogicComponent[] = [];
+  const seenCompIds = new Set<string>();
+
+  for (const raw of rawComps) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const r = raw as Partial<LogicComponent>;
+    if (typeof r.id !== 'string' || !r.id.trim() || typeof r.type !== 'string' || !r.type.trim()) continue;
+    if (seenCompIds.has(r.id)) continue;
+    if (r.type !== 'CUSTOM_IC' && !KNOWN_COMPONENT_TYPES.has(r.type)) continue;
+
+    const x = typeof r.x === 'number' && Number.isFinite(r.x) ? r.x : 0;
+    const y = typeof r.y === 'number' && Number.isFinite(r.y) ? r.y : 0;
+    const rawBits = typeof r.bits === 'number' && Number.isFinite(r.bits) ? Math.round(r.bits) : undefined;
+    const bits = rawBits !== undefined ? Math.max(1, Math.min(64, rawBits)) : undefined;
+    const rawAddrBits = typeof r.addrBits === 'number' && Number.isFinite(r.addrBits) ? Math.round(r.addrBits) : undefined;
+    const addrBits = rawAddrBits !== undefined ? Math.max(4, Math.min(16, rawAddrBits)) : undefined;
+    const inputCount =
+      typeof r.inputCount === 'number' && Number.isFinite(r.inputCount)
+        ? Math.max(2, Math.min(4, Math.round(r.inputCount)))
+        : undefined;
+
+    const comp = createComponent(r.type, x, y, {
+      id: r.id,
+      bits,
+      addrBits,
+      inputCount,
+      tunnelTag: typeof r.tunnelTag === 'string' ? r.tunnelTag : undefined,
+      tunnelDir: r.tunnelDir === 'in' || r.tunnelDir === 'out' ? r.tunnelDir : undefined,
+      splitWidths: Array.isArray(r.splitWidths) ? r.splitWidths.filter(n => typeof n === 'number' && Number.isFinite(n) && n > 0) : undefined,
+      sliceHi: typeof r.sliceHi === 'number' && Number.isFinite(r.sliceHi) ? r.sliceHi : undefined,
+      sliceLo: typeof r.sliceLo === 'number' && Number.isFinite(r.sliceLo) ? r.sliceLo : undefined,
+      signedMode: Boolean(r.signedMode),
+      modBase: typeof r.modBase === 'number' && Number.isFinite(r.modBase) ? r.modBase : undefined,
+      groupId: typeof r.groupId === 'string' ? r.groupId : undefined,
+      groupName: typeof r.groupName === 'string' ? r.groupName : undefined,
+      groupColor: typeof r.groupColor === 'string' ? r.groupColor : undefined,
+      label: typeof r.label === 'string' ? r.label : '',
+      noteText: typeof r.noteText === 'string' ? r.noteText : undefined,
+      color: typeof r.color === 'string' ? r.color : undefined,
+      freqHz: typeof r.freqHz === 'number' && Number.isFinite(r.freqHz) ? r.freqHz : null,
+      buzzerHz: typeof r.buzzerHz === 'number' && Number.isFinite(r.buzzerHz) ? r.buzzerHz : undefined,
+      probe: Boolean(r.probe),
+      icDefId: typeof r.icDefId === 'string' ? r.icDefId : null,
+      icSnapshot: r.icSnapshot && typeof r.icSnapshot === 'object' ? r.icSnapshot : null,
+      customICs: validCustomICs,
+      noAnim: true
+    });
+
+    comp.x = x;
+    comp.y = y;
+    comp.rot = typeof r.rot === 'number' && Number.isFinite(r.rot) ? (((Math.round(r.rot) % 4) + 4) % 4) : 0;
+    comp.flip = Boolean(r.flip);
+    comp.unstable = Boolean(r.unstable);
+
+    if (r.internalState && typeof r.internalState === 'object' && !Array.isArray(r.internalState)) {
+      comp.internalState = { ...comp.internalState, ...r.internalState };
+    }
+    if (r.type === 'VGA_SCREEN') {
+      if (!(comp.internalState.vgaBuf instanceof Uint8Array) || comp.internalState.vgaBuf.length !== 64 * 48) {
+        comp.internalState.vgaBuf = new Uint8Array(64 * 48);
+      }
+      if (!(comp.internalState.vgaFront instanceof Uint8Array) || comp.internalState.vgaFront.length !== 64 * 48) {
+        comp.internalState.vgaFront = new Uint8Array(64 * 48);
+      }
+    }
+
+    syncComponentPins(comp, validCustomICs);
+    const prevVals = r.pinValues && typeof r.pinValues === 'object' && !Array.isArray(r.pinValues) ? r.pinValues : {};
+    comp.pinValues = {};
+    for (const p of comp.pins) {
+      const v = (prevVals as Record<string, unknown>)[p.id];
+      comp.pinValues[p.id] = typeof v === 'number' || typeof v === 'bigint' || v === 'ERR' ? v : 0;
+    }
+
+    seenCompIds.add(comp.id);
+    validComps.push(comp);
+  }
+
+  const compMap = new Map(validComps.map(c => [c.id, c]));
+  const rawWires = Array.isArray(input.wires) ? input.wires : [];
+  const validWires: Wire[] = [];
+  const seenWireIds = new Set<string>();
+
+  for (const rawW of rawWires) {
+    if (!rawW || typeof rawW !== 'object' || Array.isArray(rawW)) continue;
+    const w = rawW as Partial<Wire>;
+    if (
+      typeof w.fromCompId !== 'string' ||
+      typeof w.fromPinId !== 'string' ||
+      typeof w.toCompId !== 'string' ||
+      typeof w.toPinId !== 'string'
+    ) {
+      continue;
+    }
+    const cf = compMap.get(w.fromCompId);
+    const ct = compMap.get(w.toCompId);
+    if (!cf || !ct) continue;
+    const pf = cf.pins.find(p => p.id === w.fromPinId);
+    const pt = ct.pins.find(p => p.id === w.toPinId);
+    if (!pf || !pt) continue;
+    const id = typeof w.id === 'string' && w.id.trim() && !seenWireIds.has(w.id) ? w.id : genId('w');
+    seenWireIds.add(id);
+    validWires.push({
+      id,
+      fromCompId: w.fromCompId,
+      fromPinId: w.fromPinId,
+      toCompId: w.toCompId,
+      toPinId: w.toPinId,
+      signal: typeof w.signal === 'number' || typeof w.signal === 'bigint' || w.signal === 'ERR' ? w.signal : 0,
+      width: typeof w.width === 'number' && Number.isFinite(w.width) ? Math.max(1, Math.min(64, Math.round(w.width))) : pf.width || 1,
+      unstable: Boolean(w.unstable),
+      curveOffset: typeof w.curveOffset === 'number' && Number.isFinite(w.curveOffset) ? w.curveOffset : undefined,
+      waypoints: Array.isArray(w.waypoints)
+        ? w.waypoints.filter(
+            (p): p is { x: number; y: number } =>
+              Boolean(p) && typeof p === 'object' && typeof p.x === 'number' && Number.isFinite(p.x) && typeof p.y === 'number' && Number.isFinite(p.y)
+          )
+        : undefined,
+      customColor: typeof w.customColor === 'string' ? w.customColor : undefined
+    });
+  }
+
+  return { components: validComps, wires: validWires, customICs: validCustomICs };
 }
 
 export function orientPt(comp: LogicComponent, lx: number, ly: number): { x: number; y: number } {

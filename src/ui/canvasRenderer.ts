@@ -893,7 +893,8 @@ export function drawComponent(
   snapPin: WorldPin | null,
   hoveredPin: WorldPin | null,
   zoom = 1,
-  lowDetail = false
+  lowDetail = false,
+  highlightIntensity = 0
 ): void {
   const th = CANVAS_THEMES[theme];
   const isSelected = selectedIds.has(comp.id);
@@ -2418,6 +2419,18 @@ export function drawComponent(
   if (oriented && origFillText) {
     delete (ctx as unknown as { fillText?: unknown }).fillText;
   }
+
+  if (highlightIntensity > 0) {
+    const pad = 6 + (1 - highlightIntensity) * 5;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, highlightIntensity * 0.9));
+    ctx.strokeStyle = th.sig1;
+    ctx.lineWidth = 2.4;
+    roundRectPath(ctx, -comp.w / 2 - pad, -comp.h / 2 - pad, comp.w + pad * 2, comp.h + pad * 2, 13);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 

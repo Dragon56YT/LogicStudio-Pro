@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createComponent } from './catalog';
+import { createComponent, sanitizeCircuitGraph } from './catalog';
 import { compileLogicScript, formatLogicScriptDiagnosticsForAI, generateLogicScriptAIPrompt } from './logicscript';
 import { evaluateCircuitDeterministic, solveNetwork } from './simulator';
 import { deserializeCircuitData, exportLsProData, parseCircuitImport, serializeCircuitData, toUintN } from './types';
@@ -9,7 +9,7 @@ import { FUNNY_SCENES_32, renderFunnyScene32Buffer } from '../presets/funnyAnima
 import { synthesizeBooleanCircuit, computeTruthTable } from './booleanSynth';
 import { CHALLENGES, validateChallenge } from './challenges';
 import { LEARNING_LESSONS } from './lessons';
-import { decodeMusicWord, disassembleRisc16, encodeMusicWord } from '../ui/memProgrammer';
+import { decodeMusicWord, disassembleRisc16, encodeMusicWord } from '../ui/studioHelpers';
 import { exportCircuitToLogisimCirc } from './logisimExport';
 
 test('64-bit ALU_N and ADDER_N exact BigInt arithmetic', () => {
@@ -1129,6 +1129,75 @@ test('Beta 0.4: Music score word encoder/decoder and RISC-16 disassembler work a
   assert.equal(disassembleRisc16(0x2240), 'ADD R1, R1, #0');
   assert.equal(disassembleRisc16(0xF000), 'HALT');
 });
+
+test('Bug hunt regressions: ANIM32_GPU manual mode, LogicScript prompt pins, sanitizeCircuitGraph, BigInt challenge', () => {
+  // BUG-001: ANIM32_GPU with use_ext=1 advances pixels across rising clock edges instead of resetting at (0,0)
+  const clk = createComponent('CLOCK', -120, 0);
+  const sceneC = createComponent('CONST_N', -120, 40, { bits: 5, initialValue: 5n });
+  const extHi = createComponent('HIGH', -120, 80);
+  const gpu = createComponent('ANIM32_GPU', 80, 20);
+  const wires = [
+    { id: 'w_clk', fromCompId: clk.id, fromPinId: 'out', toCompId: gpu.id, toPinId: 'clk', signal: 0 },
+    { id: 'w_scn', fromCompId: sceneC.id, fromPinId: 'out', toCompId: gpu.id, toPinId: 'scene', signal: 0 },
+    { id: 'w_ext', fromCompId: extHi.id, fromPinId: 'out', toCompId: gpu.id, toPinId: 'use_ext', signal: 0 }
+  ];
+  const comps = [clk, sceneC, extHi, gpu];
+  const seenPx: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    clk.internalState.clockOut = 0;
+    evaluateCircuitDeterministic(comps, wires, 0);
+    clk.internalState.clockOut = 1;
+    evaluateCircuitDeterministic(comps, wires, 0);
+    seenPx.push(Number(gpu.pinValues.px));
+  }
+  assert.deepEqual(seenPx, [0, 1, 2, 3]);
+  assert.equal(Number(gpu.pinValues.scn), 5);
+
+  // BUG-002: LogicScript AI prompt reports exact catalog pin IDs and ALU opcodes
+  const prompt = generateLogicScriptAIPrompt();
+  assert.ok(prompt.includes('`COUNTER_N`: IN `clk, en, up, load, d, rst`'));
+  assert.ok(prompt.includes('`RAM_N`: IN `addr, d, we, clk` -> OUT `q`'));
+  assert.ok(prompt.includes('`VGA_SCREEN`: IN `x(6b), y(6b), col(8b), we, clk, swap, clr`'));
+  assert.ok(prompt.includes('`GAMEPAD`: OUT `w, s, a, d, fire, bus(5b)`'));
+  assert.ok(prompt.includes('5=NOT A, 6=INC, 7=DEC, 8=SHL'));
+
+  // BUG-003: parseCircuitImport rejects corrupt payloads & sanitizeCircuitGraph cleans invalid components/wires
+  assert.throws(() => parseCircuitImport('{"components":[{"id":"bad1"}]}'));
+  assert.throws(() => parseCircuitImport('[]'));
+  const sanitized = sanitizeCircuitGraph({
+    components: [
+      { id: 'good_sw', type: 'SWITCH', x: null, y: NaN, bits: 999 },
+      { id: 'bad_type', type: 'UNKNOWN_X', x: 0, y: 0 },
+      { id: 'good_led', type: 'LED', x: 100, y: 0 }
+    ],
+    wires: [
+      { id: 'w_ok', fromCompId: 'good_sw', fromPinId: 'out', toCompId: 'good_led', toPinId: 'in0' },
+      { id: 'w_bad', fromCompId: 'good_sw', fromPinId: 'out', toCompId: 'bad_type', toPinId: 'in0' }
+    ]
+  });
+  assert.equal(sanitized.components.length, 2);
+  assert.equal(sanitized.wires.length, 1);
+  assert.equal(sanitized.components[0].x, 0);
+  assert.equal(sanitized.components[0].bits, 64);
+  evaluateCircuitDeterministic(sanitized.components, sanitized.wires, 0);
+
+  // BUG-006: validateChallenge works when LED receives BigInt 1n (e.g., from a 2-bit MUX_2)
+  const muxChal = CHALLENGES.find(c => c.id === 'mux')!;
+  const swA = createComponent('SWITCH', 0, 0, { label: 'A' });
+  const swB = createComponent('SWITCH', 0, 40, { label: 'B' });
+  const swS = createComponent('SWITCH', 0, 80, { label: 'S' });
+  const mux = createComponent('MUX_2', 120, 20, { bits: 2 });
+  const ledY = createComponent('LED', 240, 20, { label: 'Y' });
+  const chRes = validateChallenge(muxChal, [swA, swB, swS, mux, ledY], [
+    { id: 'c1', fromCompId: swA.id, fromPinId: 'out', toCompId: mux.id, toPinId: 'd0', signal: 0 },
+    { id: 'c2', fromCompId: swB.id, fromPinId: 'out', toCompId: mux.id, toPinId: 'd1', signal: 0 },
+    { id: 'c3', fromCompId: swS.id, fromPinId: 'out', toCompId: mux.id, toPinId: 's0', signal: 0 },
+    { id: 'c4', fromCompId: mux.id, fromPinId: 'y', toCompId: ledY.id, toPinId: 'in0', signal: 0 }
+  ]);
+  assert.equal(typeof mux.pinValues.y, 'bigint');
+  assert.equal(chRes.ok, true);
+});
+
 
 
 

@@ -333,16 +333,55 @@ export function parseCircuitImport(rawText: string): {
   customICs: CustomICDef[];
 } {
   const data = deserializeCircuitData<Partial<LsProCircuitFile>>(rawText);
-  if (!data || !Array.isArray(data.components)) {
+  if (!data || typeof data !== 'object' || Array.isArray(data) || !Array.isArray(data.components)) {
     throw new Error('Archivo inválido: no contiene componentes de circuito');
   }
+  const validComponents = data.components.filter(
+    (c): c is LogicComponent =>
+      Boolean(c) &&
+      typeof c === 'object' &&
+      !Array.isArray(c) &&
+      typeof c.id === 'string' &&
+      c.id.trim().length > 0 &&
+      typeof c.type === 'string' &&
+      c.type.trim().length > 0
+  );
+  if (data.components.length > 0 && validComponents.length === 0) {
+    throw new Error('Archivo inválido: todos los componentes están corruptos o incompletos');
+  }
+  const validWires = Array.isArray(data.wires)
+    ? data.wires.filter(
+        (w): w is Wire =>
+          Boolean(w) &&
+          typeof w === 'object' &&
+          !Array.isArray(w) &&
+          typeof w.fromCompId === 'string' &&
+          typeof w.fromPinId === 'string' &&
+          typeof w.toCompId === 'string' &&
+          typeof w.toPinId === 'string'
+      )
+    : [];
+  const validCustomICs = Array.isArray(data.customICs)
+    ? data.customICs.filter(
+        (ic): ic is CustomICDef =>
+          Boolean(ic) &&
+          typeof ic === 'object' &&
+          typeof ic.id === 'string' &&
+          typeof ic.name === 'string' &&
+          Array.isArray(ic.inputs) &&
+          Array.isArray(ic.outputs) &&
+          Boolean(ic.netlist) &&
+          Array.isArray(ic.netlist.components) &&
+          Array.isArray(ic.netlist.wires)
+      )
+    : [];
   const isLsPro = data.format === 'logicstudio-pro';
   return {
     format: isLsPro ? 'lspro' : 'json',
     version: typeof data.version === 'string' ? data.version : '0.3',
-    components: data.components,
-    wires: Array.isArray(data.wires) ? data.wires : [],
-    customICs: Array.isArray(data.customICs) ? data.customICs : []
+    components: validComponents,
+    wires: validWires,
+    customICs: validCustomICs
   };
 }
 

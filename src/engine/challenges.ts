@@ -1,5 +1,5 @@
 import { evaluateCircuitDeterministic } from './simulator';
-import { CustomICDef, LogicComponent, Wire } from './types';
+import { CustomICDef, LogicComponent, Wire, bit } from './types';
 
 export interface ChallengeStep {
   set?: Record<string, number>;
@@ -149,7 +149,7 @@ export function validateChallenge(
     for (let k = 0; k < 4; k++) evaluateCircuitDeterministic(components, wires, 0, 2, customICs);
   };
   const saved = ins.map(x => x.c!.internalState.value);
-  const read = () => outs.map(x => (x.c!.pinValues.in0 === 1 ? 1 : 0));
+  const read = () => outs.map(x => bit(x.c!.pinValues.in0));
   const fmt = (names: string[], vals: Array<number | null | undefined>) =>
     names.map((n, i) => `${n}=${vals[i] === null || vals[i] === undefined ? 'x' : vals[i]}`).join(' ');
 

@@ -1,14 +1,35 @@
 {
-  "name": "react-example",
+  "name": "logicstudio-pro",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.4.0-beta",
+  "description": "Simulador lógico digital interactivo de 1 a 64 bits con LogicScript v2, VGA RGB332, DOOM 3D y Academia desde 0.",
+  "author": "Alejandro Arbós Gómez",
+  "license": "MIT",
+  "homepage": "https://logicstudio-pro.ai.studio",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dragon56YT/LogicStudio-Pro.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Dragon56YT/LogicStudio-Pro/issues"
+  },
+  "keywords": [
+    "digital-logic",
+    "circuit-simulator",
+    "verilog",
+    "logicscript",
+    "computer-architecture",
+    "education"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test": "tsx --test src/engine/engine.test.ts src/ui/studioHelpers.test.ts",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
@@ -23,6 +44,8 @@
     "motion": "^12.23.24"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -30,7 +53,6 @@
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }
