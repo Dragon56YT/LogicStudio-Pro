@@ -44,8 +44,32 @@ export const DEFAULT_SETTINGS: AppSettings = {
   reduceAnimations: false,
   turboMaxCycles: 512,
   defaultBitWidth: 8,
-  clockMultiplier: 1
+  clockMultiplier: 1,
+  showTouchDock: 'auto'
 };
+
+export function isCompactViewport(width: number, height: number, isCoarsePointer = false): boolean {
+  if (width <= 0 || height <= 0) return false;
+  return width <= 960 || (height <= 540 && (width <= 1080 || isCoarsePointer));
+}
+
+export function isTopbarCompact(width: number, height: number): boolean {
+  if (width <= 0 || height <= 0) return false;
+  return width <= 1360 || height <= 540;
+}
+
+export function computeCanvasDpr(
+  devicePixelRatio: number,
+  eco: boolean,
+  lowRes: boolean,
+  isTouchCompact: boolean
+): number {
+  const raw = Math.max(1, devicePixelRatio || 1);
+  if (eco) return 1;
+  if (isTouchCompact) return Math.min(raw, 1.5);
+  if (lowRes) return Math.min(raw, 1.25);
+  return Math.min(raw, 2);
+}
 
 export const THEME_ORDER: ThemeId[] = ['cyber', 'blueprint', 'clean'];
 
@@ -73,19 +97,24 @@ export function nextTheme(current: ThemeId): ThemeId {
   return THEME_ORDER[(idx + 1) % THEME_ORDER.length];
 }
 
-export function readStorageWithFallback(newKey: string, legacyKey?: string): string | null {
+export function readStorageWithFallback(newKey: string, ...legacyKeys: Array<string | undefined>): string | null {
   try {
     const v = localStorage.getItem(newKey);
     if (v !== null) return v;
-    return legacyKey ? localStorage.getItem(legacyKey) : null;
+    for (const k of legacyKeys) {
+      if (!k) continue;
+      const lv = localStorage.getItem(k);
+      if (lv !== null) return lv;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
 export function getDefaultExportName(kind: ExportKind): string {
-  if (kind === 'lspro') return 'circuito_logicstudio_beta04';
-  if (kind === 'png') return 'logicstudio_pro_beta04';
+  if (kind === 'lspro') return 'circuito_logicstudio_v1';
+  if (kind === 'png') return 'logicstudio_pro_v1';
   return 'circuito_logisim_evolution';
 }
 

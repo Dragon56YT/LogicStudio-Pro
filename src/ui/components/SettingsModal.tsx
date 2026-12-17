@@ -1,5 +1,6 @@
 import React from 'react';
 import { NavigationMode, PerfProfile, QualityMode, WireStyle, WireVisibilityMode } from '../../engine/types';
+import { LanguageCode, t, translatePerfProfile } from '../i18n';
 import { StudioActions, StudioUIState } from '../studioTypes';
 import { ModalShell } from './ModalShell';
 
@@ -8,39 +9,53 @@ interface SettingsModalProps {
   actions: StudioActions;
 }
 
-const PERF_PROFILES: Array<{ id: PerfProfile; label: string }> = [
-  { id: 'high', label: 'Alta Calidad' },
-  { id: 'balanced', label: 'Balanceado' },
-  { id: 'eco', label: 'Portátil Eco' },
-  { id: 'potato', label: 'Ultra Ligero' }
-];
+const PERF_PROFILES: PerfProfile[] = ['high', 'balanced', 'eco', 'potato'];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) => {
   const open = state.activeModal === 'settings-modal';
   const s = state.settings;
+  const lang = state.language;
 
   return (
     <ModalShell
       id="settings-modal"
       open={open}
       onClose={actions.closeModal}
-      title={<span>⚙ Ajustes y Optimización (guardados automáticamente)</span>}
-      closeLabel="Cerrar ajustes"
+      title={<span>{t(lang, 'settings.title')}</span>}
+      closeLabel={t(lang, 'settings.close')}
       maxWidth={590}
     >
+      <div className="set-row">
+        <div>
+          <strong>{t(lang, 'settings.languageLabel')}</strong>
+          <span>{t(lang, 'settings.languageDesc')}</span>
+        </div>
+        <select
+          id="set-language"
+          className="select-control"
+          style={{ width: 132 }}
+          value={lang}
+          aria-label={t(lang, 'settings.languageLabel')}
+          onChange={e => actions.setLanguage(e.target.value as LanguageCode)}
+        >
+          <option value="es">Español (ES)</option>
+          <option value="en">English (EN)</option>
+        </select>
+      </div>
+
       <div className="perf-profile-box">
         <div className="field-label" style={{ marginBottom: 6 }}>
-          Perfil rápido de rendimiento (PC / Portátil bajos recursos)
+          {t(lang, 'settings.perfLabel')}
         </div>
         <div className="perf-profile-grid">
-          {PERF_PROFILES.map(p => (
+          {PERF_PROFILES.map(id => (
             <button
-              key={p.id}
+              key={id}
               type="button"
-              className={`btn perf-profile-btn${(s.perfProfile || 'balanced') === p.id ? ' btn-active' : ''}`}
-              onClick={() => actions.applyPerfProfile(p.id)}
+              className={`btn perf-profile-btn${(s.perfProfile || 'balanced') === id ? ' btn-active' : ''}`}
+              onClick={() => actions.applyPerfProfile(id)}
             >
-              {p.label}
+              {translatePerfProfile(id, lang)}
             </button>
           ))}
         </div>
@@ -48,8 +63,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Límite de FPS de pantalla</strong>
-          <span>Limitar a 30 o 15 FPS ahorra mucha CPU/batería en portátiles o circuitos VGA grandes.</span>
+          <strong>{t(lang, 'settings.fpsTitle')}</strong>
+          <span>{t(lang, 'settings.fpsDesc')}</span>
         </div>
         <select
           id="set-fps"
@@ -67,8 +82,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Presupuesto ciclos TURBO/frame</strong>
-          <span>Ciclos máximos por fotograma en modo TURBO (VGA/DOOM/Anim32). Menor = UI más fluida.</span>
+          <strong>{t(lang, 'settings.turboTitle')}</strong>
+          <span>{t(lang, 'settings.turboDesc')}</span>
         </div>
         <select
           id="set-turbo-cycles"
@@ -77,18 +92,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
           value={s.turboMaxCycles || 512}
           onChange={e => actions.updateSettings({ turboMaxCycles: Number(e.target.value) || 512 })}
         >
-          <option value={2048}>2048 (Máx)</option>
+          <option value={2048}>2048</option>
           <option value={1024}>1024</option>
-          <option value={512}>512 (Def.)</option>
-          <option value={256}>256 (Ligero)</option>
-          <option value={128}>128 (Patata)</option>
+          <option value={512}>512</option>
+          <option value={256}>256</option>
+          <option value={128}>128</option>
         </select>
       </div>
 
       <div className="set-row">
         <div>
-          <strong>Doble clic para editar etiqueta</strong>
-          <span>Desactivado por defecto para no interrumpir clics rápidos. Usa F2 o clic derecho.</span>
+          <strong>{t(lang, 'settings.dblTitle')}</strong>
+          <span>{t(lang, 'settings.dblDesc')}</span>
         </div>
         <input
           id="set-dbl"
@@ -101,8 +116,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Abrir Osciloscopio al iniciar</strong>
-          <span>Si lo desactivas, el panel del analizador permanecerá cerrado al abrir la app.</span>
+          <strong>{t(lang, 'settings.analyzerTitle')}</strong>
+          <span>{t(lang, 'settings.analyzerDesc')}</span>
         </div>
         <input
           id="set-analyzer-start"
@@ -115,8 +130,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Modo de navegación (Trackpad / Ratón)</strong>
-          <span>Auto detecta gestos de 2 dedos (pan) y pinch (zoom) en trackpad; Ratón usa la rueda para zoom.</span>
+          <strong>{t(lang, 'settings.navTitle')}</strong>
+          <span>{t(lang, 'settings.navDesc')}</span>
         </div>
         <select
           id="set-nav"
@@ -125,16 +140,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
           value={s.navigationMode}
           onChange={e => actions.updateSettings({ navigationMode: e.target.value as NavigationMode })}
         >
-          <option value="auto">Auto (Híbrido)</option>
+          <option value="auto">Auto</option>
           <option value="trackpad">Trackpad</option>
-          <option value="mouse">Ratón</option>
+          <option value="mouse">{lang === 'en' ? 'Mouse' : 'Ratón'}</option>
         </select>
       </div>
 
       <div className="set-row">
         <div>
-          <strong>Ancho de bus predeterminado (1–64 bits)</strong>
-          <span>Ancho inicial al añadir nuevos bloques escalables (ALU_N, Registros, RAM_N…).</span>
+          <strong>{t(lang, 'settings.bitsTitle')}</strong>
+          <span>{t(lang, 'settings.bitsDesc')}</span>
         </div>
         <select
           id="set-def-bits"
@@ -153,8 +168,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Estilo de cables predeterminado</strong>
-          <span>Ortogonal organiza los buses en carriles limpios con esquinas redondeadas.</span>
+          <strong>{t(lang, 'settings.wireTitle')}</strong>
+          <span>{t(lang, 'settings.wireDesc')}</span>
         </div>
         <select
           id="set-wire"
@@ -163,15 +178,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
           value={state.wireStyle}
           onChange={e => actions.updateSettings({ defaultWireStyle: e.target.value as WireStyle })}
         >
-          <option value="bezier">Bézier</option>
-          <option value="orthogonal">Ortogonal</option>
+          <option value="bezier">{t(lang, 'topbar.wireBezier')}</option>
+          <option value="orthogonal">{t(lang, 'topbar.wireOrtho')}</option>
         </select>
       </div>
 
       <div className="set-row">
         <div>
-          <strong>Visibilidad de cables (Anti-lío)</strong>
-          <span>Atenúa cables en 0 o muestra solo los conectados al componente seleccionado.</span>
+          <strong>{t(lang, 'settings.wireVisTitle')}</strong>
+          <span>{t(lang, 'settings.wireVisDesc')}</span>
         </div>
         <select
           id="set-wire-vis"
@@ -180,16 +195,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
           value={state.wireVisibility}
           onChange={e => actions.updateSettings({ wireVisibility: e.target.value as WireVisibilityMode })}
         >
-          <option value="all">Todos visibles</option>
-          <option value="dim_inactive">Atenuar inactivos</option>
-          <option value="selected_only">Solo selección</option>
+          <option value="all">{t(lang, 'topbar.wireVisAll')}</option>
+          <option value="dim_inactive">{t(lang, 'topbar.wireVisDim')}</option>
+          <option value="selected_only">{t(lang, 'topbar.wireVisFocus')}</option>
         </select>
       </div>
 
       <div className="set-row">
         <div>
-          <strong>Calidad gráfica</strong>
-          <span>Auto ajusta sombras y brillo si bajan los FPS en circuitos enormes.</span>
+          <strong>{t(lang, 'settings.qualityTitle')}</strong>
+          <span>{t(lang, 'settings.qualityDesc')}</span>
         </div>
         <select
           id="set-quality"
@@ -199,16 +214,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
           onChange={e => actions.updateSettings({ quality: e.target.value as QualityMode })}
         >
           <option value="auto">Auto</option>
-          <option value="high">Alta</option>
-          <option value="low">Baja</option>
-          <option value="eco">Eco (PC lento)</option>
+          <option value="high">{lang === 'en' ? 'High' : 'Alta'}</option>
+          <option value="low">{lang === 'en' ? 'Low' : 'Baja'}</option>
+          <option value="eco">Eco</option>
         </select>
       </div>
 
       <div className="set-row">
         <div>
-          <strong>Modo Eco (PC / Portátiles bajos recursos)</strong>
-          <span>Reduce DPR a 1×, limita FPS inactivos y desactiva brillos y partículas para ahorrar batería y CPU.</span>
+          <strong>{t(lang, 'settings.ecoTitle')}</strong>
+          <span>{t(lang, 'settings.ecoDesc')}</span>
         </div>
         <input
           id="set-eco"
@@ -221,8 +236,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Partículas en los cables</strong>
-          <span>Pulsos luminosos viajando por señales y buses activos.</span>
+          <strong>{t(lang, 'settings.particlesTitle')}</strong>
+          <span>{t(lang, 'settings.particlesDesc')}</span>
         </div>
         <input
           id="set-particles"
@@ -235,8 +250,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Mostrar rejilla de puntos en el lienzo</strong>
-          <span>Desactivarla acelera el renderizado en pantallas grandes o hardware antiguo.</span>
+          <strong>{t(lang, 'settings.gridTitle')}</strong>
+          <span>{t(lang, 'settings.gridDesc')}</span>
         </div>
         <input
           id="set-grid"
@@ -249,8 +264,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Etiquetas de ancho (8b/64b) sobre cables</strong>
-          <span>Desactivarlo limpia la vista y reduce dibujado de texto en buses densos.</span>
+          <strong>{t(lang, 'settings.wireLabelsTitle')}</strong>
+          <span>{t(lang, 'settings.wireLabelsDesc')}</span>
         </div>
         <input
           id="set-wire-labels"
@@ -263,8 +278,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Reducir animaciones de interfaz</strong>
-          <span>Desactiva transiciones CSS y efectos de rebote para respuesta instantánea.</span>
+          <strong>{t(lang, 'settings.reduceAnimTitle')}</strong>
+          <span>{t(lang, 'settings.reduceAnimDesc')}</span>
         </div>
         <input
           id="set-reduce-anim"
@@ -277,8 +292,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Mostrar contador FPS en barra inferior</strong>
-          <span>Oculto por defecto para mantener la barra limpia.</span>
+          <strong>{t(lang, 'settings.fpsHudTitle')}</strong>
+          <span>{t(lang, 'settings.fpsHudDesc')}</span>
         </div>
         <input
           id="set-fps-hud"
@@ -291,8 +306,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Ajustar a la cuadrícula</strong>
-          <span>Los componentes saltan de 10 en 10 px al moverlos.</span>
+          <strong>{t(lang, 'settings.snapTitle')}</strong>
+          <span>{t(lang, 'settings.snapDesc')}</span>
         </div>
         <input
           id="set-snap"
@@ -305,8 +320,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Mostrar minimapa flotante</strong>
-          <span>Vista rápida del circuito en la esquina inferior derecha.</span>
+          <strong>{t(lang, 'settings.minimapTitle')}</strong>
+          <span>{t(lang, 'settings.minimapDesc')}</span>
         </div>
         <input
           id="set-minimap"
@@ -319,8 +334,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
 
       <div className="set-row">
         <div>
-          <strong>Mostrar barra de ayuda rápida</strong>
-          <span>Leyenda superior de atajos básicos sobre el lienzo.</span>
+          <strong>{t(lang, 'settings.touchDockLabel')}</strong>
+          <span>{t(lang, 'settings.touchDockDesc')}</span>
+        </div>
+        <select
+          id="set-touch-dock"
+          className="select-control"
+          style={{ width: 132 }}
+          value={s.showTouchDock || 'auto'}
+          onChange={e => actions.updateSettings({ showTouchDock: e.target.value as 'auto' | 'always' | 'off' })}
+        >
+          <option value="auto">{t(lang, 'settings.touchDockAuto')}</option>
+          <option value="always">{t(lang, 'settings.touchDockAlways')}</option>
+          <option value="off">{t(lang, 'settings.touchDockOff')}</option>
+        </select>
+      </div>
+
+      <div className="set-row">
+        <div>
+          <strong>{t(lang, 'settings.helpbarTitle')}</strong>
+          <span>{t(lang, 'settings.helpbarDesc')}</span>
         </div>
         <input
           id="set-helpbar"
@@ -341,10 +374,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ state, actions }) 
             actions.autoTidy();
           }}
         >
-          Ordenar circuito automáticamente (O)
+          {t(lang, 'settings.tidyBtn')}
         </button>
         <button id="set-reset" type="button" className="btn" onClick={actions.resetSettings}>
-          Restablecer ajustes
+          {t(lang, 'settings.resetBtn')}
         </button>
       </div>
     </ModalShell>

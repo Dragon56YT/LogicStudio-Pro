@@ -1,12 +1,12 @@
 ![LogicStudio Pro Banner](docs/banner.svg)
 
-# LogicStudio Pro (Beta 0.4)
+# LogicStudio Pro 1.0
 
 [![Licencia: MIT](https://img.shields.io/badge/Licencia-MIT-00f2fe.svg)](LICENSE)
-[![Versión](https://img.shields.io/badge/Versi%C3%B3n-Beta%200.4-10b981.svg)](CHANGELOG.md)
+[![Versión](https://img.shields.io/badge/Versi%C3%B3n-1.0.0-10b981.svg)](CHANGELOG.md)
 [![Stack](https://img.shields.io/badge/Stack-React%2019%20%C2%B7%20TypeScript%20%C2%B7%20Vite-3b82f6.svg)](#stack-t%C3%A9cnico)
 
-**Simulador lógico digital interactivo de 1 a 64 bits** en tiempo real directamente en el navegador: desde puertas lógicas básicas y Academia guiada desde cero hasta CPUs RISC-16, sintetizador de audio WebAudio, pantalla VGA RGB332 de `64×48`, **DOOM 3D Raycaster Hardware** y una **animación procedural de 32 escenas**.
+**Simulador lógico digital interactivo de 1 a 64 bits** en tiempo real directamente en el navegador con motor en **Web Worker**, **gestor de proyectos locales**, **Custom ICs editables en profundidad**, interfaz bilingüe **ES / EN**, CPUs RISC-16, sintetizador WebAudio, pantalla VGA RGB332 de `64×48`, **DOOM 3D Raycaster Hardware** y una **animación procedural de 32 escenas**.
 
 - 🌐 **Demo online:** [https://logicstudio-pro.ai.studio](https://logicstudio-pro.ai.studio)
 - 👨‍💻 **Autor:** Alejandro Arbós Gómez
@@ -24,13 +24,15 @@
 
 ## Características principales
 
+- **Motor en Web Worker + Fallback Síncrono**: la simulación continua y el modo `TURBO` / `×100` se ejecutan en segundo plano sin bloquear la UI, transfiriendo el framebuffer VGA por `ArrayBuffer` transferibles e incluyendo watchdog ante bloqueos.
 - **Arquitectura exacta de 1 a 64 bits (`BigInt`)**: **144 bloques digitales** organizados por categorías (puertas, aritmética/ALU de 16 operaciones, MUX/DEMUX hasta 32 vías, secuenciales, memorias RAM/ROM/DualRAM/FIFO/LIFO, sensores ADC/Encoder, UART 8N1, CRC-8/CRC-16, VGA `64×48`, LCD `16×2`, consola `24×8`, sintetizador `TONE_GEN`, `RAYCAST_CORE` y `ANIM32_GPU`).
+- **Custom ICs Globales y Edición Interna**: empaqueta cualquier circuito en un chip reutilizable persistido globalmente, edita su esquema interno con doble clic o desde la biblioteca/inspector (barra *breadcrumb* superior) y resincroniza pines/cables al guardar.
+- **Gestor de Proyectos Locales y Guardado Seguro**: crea, abre, renombra, duplica, elimina y exporta proyectos locales con protección ante cambios sin guardar (`beforeunload` + modal de confirmación), recuperación automática ante almacenamiento corrupto y `ErrorBoundary` con descarga de copia de emergencia `.lspro`.
+- **Interfaz Bilingüe Completa (ES / EN)**: cambio instantáneo entre Español e Inglés desde la barra superior o Ajustes.
 - **LogicScript v2 + Prompt IA**: crea o exporta circuitos completos por código con anchos `1..64` bits, macros (`macro..endmacro`), bucles (`for..end`/`endfor`), agrupación automática, diagnósticos detallados copiables para IA y prompt maestro integrado.
 - **Programador Visual RAM / ROM**: editor multipestaña con vista **Hex / ASCII**, editor visual de **Mapa DOOM 16×16**, compositor de **Partitura `TONE_GEN`** y **Guía desde 0 + Desensamblador RISC-16**, además de importación/exportación `.hex`, `.csv` y `mem=`.
 - **Academia desde 0 y 32 Retos**: 10 lecciones guiadas paso a paso (`🎓 Aprender`) y 32 desafíos interactivos (`🎯 Retos`) con pistas y verificación automática por tabla de verdad.
-- **Productividad y gestión de cables**: agrupación visual de módulos (`Ctrl+G`), cables Bézier u ortogonales articulados arrastrables con color personalizado, túneles inalámbricos, analizador lógico multicanal (osciloscopio), sintetizador booleano `ƒ(x)`, tabla de verdad CSV e ICs encapsulados (`CUSTOM_IC`).
-- **Formatos y exportación**: formato nativo `.lspro` (con retrocompatibilidad `.json` y saneamiento seguro al importar), exportación XML para **Logisim-evolution (`.circ`)** y captura **PNG**.
-- **Optimización para bajos recursos**: tabla precalculada `RGB332_ABGR`, salto por delta, 3 temas visuales (*Cyber Dark*, *Blueprint*, *Clean Lab*) y opciones de rendimiento configurables en Ajustes.
+- **Formatos y exportación**: formato nativo `.lspro` v1.0 (100% retrocompatible con `.lspro` v0.3/v0.4 y `.json`), exportación XML para **Logisim-evolution (`.circ`)** y captura **PNG**.
 
 ---
 
@@ -56,8 +58,8 @@ npm run dev
 | --- | --- |
 | `npm run dev` | Inicia el servidor Vite en el puerto `3000` |
 | `npm run lint` | Comprobación estática de tipos TypeScript (`tsc --noEmit`) |
-| `npm test` | Ejecuta las 33 pruebas unitarias (`src/engine/engine.test.ts` y `src/ui/studioHelpers.test.ts`) |
-| `npm run test:e2e` | Ejecuta las 4 suites E2E en Chromium con Playwright (`e2e/studio.spec.ts`) |
+| `npm test` | Ejecuta las pruebas unitarias del motor, helpers y módulos v1.0 (`src/engine/engine.test.ts`, `src/ui/studioHelpers.test.ts`, `src/ui/v1Modules.test.ts`) |
+| `npm run test:e2e` | Ejecuta las suites E2E en Chromium con Playwright (`e2e/studio.spec.ts`) |
 | `npm run build` | Genera la compilación de producción en `dist/` |
 | `npm run preview` | Previsualiza la build de producción en local |
 

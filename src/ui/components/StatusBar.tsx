@@ -1,4 +1,5 @@
 import React from 'react';
+import { t, translateThemeLabel } from '../i18n';
 import { THEME_LABELS, nextTheme } from '../studioHelpers';
 import { StudioActions, StudioUIState } from '../studioTypes';
 
@@ -9,6 +10,7 @@ interface StatusBarProps {
 
 export const StatusBar: React.FC<StatusBarProps> = ({ state, actions }) => {
   const nextT = nextTheme(state.theme);
+  const lang = state.language;
   const conflictCount = state.conflicts.length;
   const firstConflict = state.conflicts[0];
 
@@ -22,12 +24,34 @@ export const StatusBar: React.FC<StatusBarProps> = ({ state, actions }) => {
             style={{ background: state.simRunning ? 'var(--accent)' : 'var(--warn)' }}
           />
           <strong id="status-sim-text">
-            {state.simRunning ? 'SIMULACIÓN ACTIVA' : 'SIMULACIÓN EN PAUSA'}
+            {state.simRunning ? t(lang, 'status.active') : t(lang, 'status.paused')}
           </strong>
         </span>
 
+        <span id="status-worker-mode" className="status-worker-text mono">
+          <span
+            className="status-dot"
+            style={{
+              background: state.workerActive ? '#10b981' : 'var(--text-muted)',
+              marginRight: 4
+            }}
+          />
+          {state.workerActive ? t(lang, 'status.workerOn') : t(lang, 'status.workerSync')}
+        </span>
+
+        {state.activeProjectName && (
+          <span id="status-project-name" className="status-project-label" title={state.activeProjectName}>
+            {state.activeProjectName}
+            {state.hasUnsavedProjectChanges ? '*' : ''}
+          </span>
+        )}
+
         <span id="status-counts" className="mono">
-          {state.componentCount} comp{state.componentCount === 1 ? '' : 's'} • {state.wireCount} cables
+          {t(lang, 'status.comps', {
+            n: state.componentCount,
+            s: state.componentCount === 1 ? '' : 's',
+            w: state.wireCount
+          })}
         </span>
 
         <span id="status-coords" className="mono">
@@ -49,10 +73,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({ state, actions }) => {
             id="unexported-pill"
             type="button"
             className="status-pill-warn mono"
-            title="Has hecho cambios desde la última exportación .lspro. Haz clic para exportar."
+            title={t(lang, 'status.unexportedTitle')}
             onClick={() => actions.openExportModal('lspro')}
           >
-            ● Cambios sin exportar
+            {t(lang, 'status.unexported')}
           </button>
         )}
 
@@ -61,11 +85,14 @@ export const StatusBar: React.FC<StatusBarProps> = ({ state, actions }) => {
             id="conflict-indicator"
             type="button"
             className="status-pill-danger mono"
-            title={`Centrar vista en ${firstConflict.label} (${firstConflict.reason === 'osc' ? 'oscilación' : 'error de señal'})`}
+            title={`${firstConflict.label} (${
+              firstConflict.reason === 'osc' ? t(lang, 'status.conflictOsc') : t(lang, 'status.conflictErr')
+            })`}
             onClick={actions.jumpToNextConflict}
           >
-            ⚠ {conflictCount} {firstConflict.reason === 'osc' ? 'oscilación' : 'conflicto'}
-            {conflictCount > 1 ? 's' : ''} · Centrar
+            ⚠ {conflictCount}{' '}
+            {firstConflict.reason === 'osc' ? t(lang, 'status.conflictOsc') : t(lang, 'status.conflictErr')}
+            {conflictCount > 1 ? 's' : ''} · {t(lang, 'status.conflictJump')}
           </button>
         )}
       </div>
@@ -75,15 +102,15 @@ export const StatusBar: React.FC<StatusBarProps> = ({ state, actions }) => {
           id="btn-statusbar-theme"
           type="button"
           className="status-theme-btn"
-          aria-label={`Cambiar tema visual (actual: ${THEME_LABELS[state.theme].full}, siguiente: ${THEME_LABELS[nextT].full})`}
-          title={`Alternar tema rápido → ${THEME_LABELS[nextT].full}`}
+          aria-label={`${THEME_LABELS[state.theme].full} → ${THEME_LABELS[nextT].full}`}
+          title={`→ ${translateThemeLabel(nextT, lang)}`}
           onClick={actions.cycleTheme}
         >
-          🎨 {THEME_LABELS[state.theme].short}
+          🎨 {translateThemeLabel(state.theme, lang)}
         </button>
 
         <span className="status-brand-credit">
-          LogicStudio Pro <strong>Beta 0.4</strong> • <strong>Alejandro Arbós Gómez</strong>
+          LogicStudio Pro <strong>1.0</strong> · <strong>Alejandro Arbós Gómez</strong>
         </span>
       </div>
     </footer>

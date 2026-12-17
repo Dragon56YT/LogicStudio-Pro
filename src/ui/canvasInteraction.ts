@@ -1,5 +1,5 @@
 import { pinWX, pinWY } from '../engine/catalog';
-import { AppSettings, LogicComponent, Wire, WorldPin, maskBits, toUintN } from '../engine/types';
+import { AppSettings, LogicComponent, TouchTool, Wire, WorldPin, maskBits, toUintN } from '../engine/types';
 import { soundFX } from './sound';
 
 export interface CanvasInteractionState {
@@ -9,9 +9,12 @@ export interface CanvasInteractionState {
   selectedWireId: string | null;
   view: { x: number; y: number; zoom: number; targetX: number | null; targetY: number | null; targetZoom: number | null };
   mode: 'IDLE' | 'PANNING' | 'DRAGGING_COMP' | 'MARQUEE' | 'WIRING' | 'DRAGGING_WIRE_HANDLE';
+  touchTool: TouchTool;
+  wireLocked: boolean;
   spacePressed: boolean;
   spaceDidPan: boolean;
   dragMoved: boolean;
+  dragCommitted: boolean;
   wireDragMoved: boolean;
   dragWireHandle: { wireId: string; axis: 'x' | 'y'; startOffset: number } | null;
   dragStartWorld: { x: number; y: number };
@@ -20,6 +23,7 @@ export interface CanvasInteractionState {
   marqueeRect: { x: number; y: number; w: number; h: number } | null;
   activePressId: string | null;
   activeGamepadId: string | null;
+  activeKeypadId: string | null;
   activeSliderId: string | null;
   wiringFrom: { compId: string; pinId: string; dir: 'in' | 'out' } | null;
   mouseWorld: { x: number; y: number };
@@ -38,6 +42,8 @@ export interface CanvasInteractionHost {
   canvasWrap: HTMLElement;
   minimapCanvas: HTMLCanvasElement;
   inlineInput: HTMLInputElement | null;
+  getCanvasClientRect?: () => { left: number; top: number; width: number; height: number };
+  getWrapSize?: () => { width: number; height: number };
   hasOpenModal: () => boolean;
   closeAllModals: () => void;
   screenToWorld: (sx: number, sy: number) => { x: number; y: number };
@@ -82,6 +88,10 @@ export interface CanvasInteractionHost {
   centerAndFitView: () => void;
   zoomToSelection: () => void;
   onWiresChanged: () => void;
+  onInputChanged?: (comp: LogicComponent) => void;
+  onEnterCustomIC?: (comp: LogicComponent) => void;
+  onTouchToolChange?: () => void;
+  eraseTargetAt?: (comp: LogicComponent | null, wire: Wire | null, pin: WorldPin | null) => void;
 }
 
 const INTERACTIVE_SKIP_DBLCLICK = new Set([
@@ -89,6 +99,7 @@ const INTERACTIVE_SKIP_DBLCLICK = new Set([
   'BUTTON',
   'HEX_KEY',
   'HEX_KEY_N',
+  'DIP_MATRIX_4X4',
   'NUM_STEPPER',
   'GAMEPAD',
   'ROTARY_ENC',
@@ -113,9 +124,19 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
 
   let recentTrackpadAt = 0;
   let lastWireHitAt = 0;
+  let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearLongPress = () => {
+    if (longPressTimer) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  };
+  cleanups.push(clearLongPress);
   const activePointers = new Map<number, { sx: number; sy: number }>();
   let prevPinchDist: number | null = null;
   let prevPinchMid: { sx: number; sy: number } | null = null;
+  const getCanvasRect = () => (host.getCanvasClientRect ? host.getCanvasClientRect() : mainCanvas.getBoundingClientRect());
+  const getWrapRect = () => (host.getWrapSize ? host.getWrapSize() : canvasWrap.getBoundingClientRect());
 
   const applyZoomAtScreen = (sx: number, sy: number, factor: number): void => {
     const newZoom = Math.max(0.25, Math.min(3.0, state.view.zoom * factor));
@@ -152,6 +173,27 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     comp.internalState.gamepadBits = (comp.internalState.gamepadBits || 0) | bitMask;
     state.activeGamepadId = comp.id;
     host.evaluateDeterministic();
+    host.markDirty(200);
+    return true;
+  };
+
+  const handleKeypadMatrixClick = (comp: LogicComponent, wPos: { x: number; y: number }): boolean => {
+    const { lx, ly } = toLocalCoords(comp, wPos);
+    const pitch = 22;
+    const rx = lx - (-52);
+    const ry = ly - (-38);
+    if (rx < 0 || ry < 0) return false;
+    const col = Math.floor(rx / pitch);
+    const row = Math.floor(ry / pitch);
+    if (col < 0 || col > 3 || row < 0 || row > 3) return false;
+    if (rx % pitch > 19 || ry % pitch > 19) return false;
+    comp.internalState.keypadVal = row * 4 + col;
+    comp.internalState.keypadDown = 1;
+    state.activeKeypadId = comp.id;
+    host.spawnRipple(comp.x, comp.y);
+    soundFX.playClick(true);
+    host.evaluateDeterministic();
+    host.onInputChanged?.(comp);
     host.markDirty(200);
     return true;
   };
@@ -216,7 +258,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     e.preventDefault();
     const raw = e.dataTransfer?.getData('text/plain');
     if (!raw) return;
-    const rect = mainCanvas.getBoundingClientRect();
+    const rect = getCanvasRect();
     const wPos = host.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
     const gx = settings.snap ? Math.round(wPos.x / 10) * 10 : Math.round(wPos.x);
     const gy = settings.snap ? Math.round(wPos.y / 10) * 10 : Math.round(wPos.y);
@@ -227,10 +269,67 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     }
   });
 
+  const completeWireToPin = (targetPin: WorldPin): boolean => {
+    if (!state.wiringFrom) return false;
+    const outEnd =
+      state.wiringFrom.dir === 'out'
+        ? { compId: state.wiringFrom.compId, pinId: state.wiringFrom.pinId }
+        : { compId: targetPin.comp.id, pinId: targetPin.pinId };
+    const inEnd =
+      state.wiringFrom.dir === 'in'
+        ? { compId: state.wiringFrom.compId, pinId: state.wiringFrom.pinId }
+        : { compId: targetPin.comp.id, pinId: targetPin.pinId };
+
+    const exists = state.wires.some(
+      w =>
+        w.fromCompId === outEnd.compId &&
+        w.fromPinId === outEnd.pinId &&
+        w.toCompId === inEnd.compId &&
+        w.toPinId === inEnd.pinId
+    );
+    if (exists) return false;
+
+    const srcComp = state.components.find(c => c.id === outEnd.compId);
+    const srcPin = srcComp?.pins.find(p => p.id === outEnd.pinId);
+    const dstComp = state.components.find(c => c.id === inEnd.compId);
+    const dstPin = dstComp?.pins.find(p => p.id === inEnd.pinId);
+    const existingIn = state.wires.filter(w => w.toCompId === inEnd.compId && w.toPinId === inEnd.pinId);
+    const isTri =
+      srcComp?.type === 'TRI_BUFFER' ||
+      existingIn.some(w => state.components.find(c => c.id === w.fromCompId)?.type === 'TRI_BUFFER');
+    if (existingIn.length > 0 && !isTri) {
+      const removedIds = new Set(existingIn.map(w => w.id));
+      if (state.selectedWireId && removedIds.has(state.selectedWireId)) {
+        state.selectedWireId = null;
+      }
+      state.wires = state.wires.filter(w => !(w.toCompId === inEnd.compId && w.toPinId === inEnd.pinId));
+    }
+
+    const wSrc = srcPin?.width || 1;
+    const wDst = dstPin?.width || 1;
+    state.wires.push({
+      id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      fromCompId: outEnd.compId,
+      fromPinId: outEnd.pinId,
+      toCompId: inEnd.compId,
+      toPinId: inEnd.pinId,
+      signal: 0,
+      width: wSrc
+    });
+    if (wSrc !== wDst) {
+      host.showToast(`Bus ${wSrc}b → ${wDst}b`, 'warn');
+    }
+    host.spawnRipple(targetPin.x, targetPin.y, null, 28);
+    soundFX.playPop(920);
+    host.onWiresChanged();
+    return true;
+  };
+
   on(mainCanvas, 'pointerdown', (e: PointerEvent) => {
+    clearLongPress();
     host.hideContextMenu();
     host.markInteraction();
-    const rect = mainCanvas.getBoundingClientRect();
+    const rect = getCanvasRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const wPos = host.screenToWorld(sx, sy);
@@ -242,6 +341,11 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
       prevPinchMid = { sx: (pts[0].sx + pts[1].sx) / 2, sy: (pts[0].sy + pts[1].sy) / 2 };
       state.mode = 'PANNING';
       state.wiringFrom = null;
+      state.wireLocked = false;
+      state.marqueeRect = null;
+      state.activePressId = null;
+      state.activeKeypadId = null;
+      host.onTouchToolChange?.();
       return;
     }
 
@@ -258,15 +362,59 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
 
     if (e.button !== 0) return;
 
-    const pinHit = host.hitTestPin(wPos, 13 / state.view.zoom);
-    if (pinHit) {
-      state.mode = 'WIRING';
-      state.wiringFrom = { compId: pinHit.comp.id, pinId: pinHit.pinId, dir: pinHit.dir };
-      state.mouseWorld = wPos;
+    const isTouchInput = e.pointerType === 'touch' || state.touchTool === 'wire' || state.touchTool === 'erase';
+    const pinRadius = (isTouchInput ? 24 : 13) / state.view.zoom;
+    const snapRadius = (isTouchInput || state.wireLocked ? 28 : 18) / state.view.zoom;
+    const wireRadius = (isTouchInput ? 16 : 8) / state.view.zoom;
+    const handleRadius = (isTouchInput ? 20 : 11) / state.view.zoom;
+
+    // 1-finger Pan tool
+    if (state.touchTool === 'pan') {
+      state.mode = 'PANNING';
+      state.wiringFrom = null;
+      state.wireLocked = false;
+      mainCanvas.style.cursor = 'grabbing';
       return;
     }
 
-    const handleHit = host.hitTestWireHandle(wPos, 11 / state.view.zoom);
+    // 1-finger Tap-to-Erase tool
+    if (state.touchTool === 'erase') {
+      const pinHitE = host.hitTestPin(wPos, pinRadius);
+      const compHitE = pinHitE ? null : host.hitTestComponent(wPos);
+      const wireHitE = pinHitE || compHitE ? null : host.hitTestWire(wPos, wireRadius);
+      if (host.eraseTargetAt && (pinHitE || compHitE || wireHitE)) {
+        host.eraseTargetAt(compHitE, wireHitE, pinHitE);
+      }
+      return;
+    }
+
+    // Sticky tap-to-wire second tap completion / cancel
+    if (state.mode === 'WIRING' && state.wireLocked && state.wiringFrom) {
+      const compat = host.findCompatibleSnapPin(wPos, snapRadius);
+      if (compat) {
+        completeWireToPin(compat);
+      }
+      state.mode = 'IDLE';
+      state.wiringFrom = null;
+      state.wireLocked = false;
+      state.snapPin = null;
+      host.onTouchToolChange?.();
+      host.markDirty(200);
+      return;
+    }
+
+    const pinHit = host.hitTestPin(wPos, pinRadius);
+    if (pinHit) {
+      state.mode = 'WIRING';
+      state.wireLocked = e.pointerType === 'touch' || state.touchTool === 'wire';
+      state.wiringFrom = { compId: pinHit.comp.id, pinId: pinHit.pinId, dir: pinHit.dir };
+      state.mouseWorld = wPos;
+      host.onTouchToolChange?.();
+      host.markDirty(150);
+      return;
+    }
+
+    const handleHit = host.hitTestWireHandle(wPos, handleRadius);
     if (handleHit) {
       state.selectedIds.clear();
       state.selectedWireId = handleHit.wire.id;
@@ -290,6 +438,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
         host.spawnRipple(compHit.x, compHit.y);
         soundFX.playClick(compHit.internalState.value === 1);
         host.evaluateDeterministic();
+        host.onInputChanged?.(compHit);
         host.saveHistorySnapshot();
       } else if (compHit.type === 'BUTTON') {
         compHit.internalState.value = 1;
@@ -297,11 +446,13 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
         host.spawnRipple(compHit.x, compHit.y);
         soundFX.playClick(true);
         host.evaluateDeterministic();
+        host.onInputChanged?.(compHit);
       } else if (compHit.type === 'HEX_KEY') {
         compHit.internalState.hexVal = (Number(compHit.internalState.hexVal || 0) + (e.shiftKey ? 15 : 1)) & 0x0f;
         host.spawnRipple(compHit.x, compHit.y);
         soundFX.playClick(true);
         host.evaluateDeterministic();
+        host.onInputChanged?.(compHit);
         host.saveHistorySnapshot();
       } else if (compHit.type === 'HEX_KEY_N') {
         const bw = compHit.bits || 8;
@@ -310,11 +461,20 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
         host.spawnRipple(compHit.x, compHit.y);
         soundFX.playClick(true);
         host.evaluateDeterministic();
+        host.onInputChanged?.(compHit);
         host.saveHistorySnapshot();
+      } else if (compHit.type === 'DIP_MATRIX_4X4') {
+        if (handleKeypadMatrixClick(compHit, wPos)) {
+          state.selectedIds = new Set([compHit.id]);
+          state.selectedWireId = null;
+          host.syncSelectionUI();
+          return;
+        }
       } else if (compHit.type === 'ROTARY_ENC') {
         if (handleRotaryClick(compHit, wPos, e.shiftKey)) {
           state.selectedIds = new Set([compHit.id]);
           state.selectedWireId = null;
+          host.onInputChanged?.(compHit);
           host.syncSelectionUI();
           host.markDirty(200);
           return;
@@ -324,6 +484,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
           state.activeSliderId = compHit.id;
           state.selectedIds = new Set([compHit.id]);
           state.selectedWireId = null;
+          host.onInputChanged?.(compHit);
           host.syncSelectionUI();
           soundFX.playClick(true);
           return;
@@ -331,12 +492,14 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
       } else if (compHit.type === 'GAMEPAD') {
         if (handleGamepadClick(compHit, wPos)) {
           state.selectedIds = new Set([compHit.id]);
+          host.onInputChanged?.(compHit);
           host.syncSelectionUI();
           return;
         }
       } else if (compHit.type === 'NUM_STEPPER') {
         if (handleStepperClick(compHit, wPos, e.shiftKey)) {
           state.selectedIds = new Set([compHit.id]);
+          host.onInputChanged?.(compHit);
           host.syncSelectionUI();
           return;
         }
@@ -352,20 +515,36 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
 
       state.mode = 'DRAGGING_COMP';
       state.dragMoved = false;
+      state.dragCommitted = e.pointerType !== 'touch';
       state.dragInitialPositions.clear();
       for (const id of state.selectedIds) {
         const c = state.components.find(x => x.id === id);
         if (c) state.dragInitialPositions.set(id, { x: c.x, y: c.y });
+      }
+      if (e.pointerType === 'touch' && !state.activePressId) {
+        longPressTimer = setTimeout(() => {
+          if (activePointers.size === 1 && !state.dragMoved) {
+            state.mode = 'IDLE';
+            host.showContextMenu(e.clientX, e.clientY, wPos);
+          }
+        }, 520);
       }
       host.syncSelectionUI();
       host.markDirty(200);
       return;
     }
 
-    const wireHit = host.hitTestWire(wPos, 8 / state.view.zoom);
+    const wireHit = host.hitTestWire(wPos, wireRadius);
     if (wireHit) {
       state.selectedIds.clear();
       state.selectedWireId = wireHit.id;
+      if (e.pointerType === 'touch') {
+        longPressTimer = setTimeout(() => {
+          if (activePointers.size === 1) {
+            host.showContextMenu(e.clientX, e.clientY, wPos);
+          }
+        }, 520);
+      }
       host.syncSelectionUI();
       host.markDirty(200);
       return;
@@ -378,10 +557,19 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     }
     state.mode = 'MARQUEE';
     state.marqueeRect = { x: wPos.x, y: wPos.y, w: 0, h: 0 };
+    if (e.pointerType === 'touch') {
+      longPressTimer = setTimeout(() => {
+        if (activePointers.size === 1 && (!state.marqueeRect || (state.marqueeRect.w < 8 && state.marqueeRect.h < 8))) {
+          state.mode = 'IDLE';
+          state.marqueeRect = null;
+          host.showContextMenu(e.clientX, e.clientY, wPos);
+        }
+      }, 520);
+    }
   });
 
   on(window, 'pointermove', (e: PointerEvent) => {
-    const rect = mainCanvas.getBoundingClientRect();
+    const rect = getCanvasRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
     const wPos = host.screenToWorld(sx, sy);
@@ -401,6 +589,10 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
         prevPinchMid = mid;
         return;
       }
+    }
+
+    if (Math.hypot(sx - state.dragStartScreen.x, sy - state.dragStartScreen.y) > 8) {
+      clearLongPress();
     }
 
     state.mouseScreen = { x: sx, y: sy };
@@ -441,6 +633,11 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     }
 
     if (state.mode === 'DRAGGING_COMP') {
+      if (!state.dragCommitted) {
+        const scrDist = Math.hypot(sx - state.dragStartScreen.x, sy - state.dragStartScreen.y);
+        if (scrDist < (e.pointerType === 'touch' ? 8 : 2)) return;
+        state.dragCommitted = true;
+      }
       const dx = wPos.x - state.dragStartWorld.x;
       const dy = wPos.y - state.dragStartWorld.y;
       state.snapGuides = [];
@@ -501,7 +698,8 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     }
 
     if (state.mode === 'WIRING') {
-      state.snapPin = host.findCompatibleSnapPin(wPos, 18 / state.view.zoom);
+      const isTouchInput = e.pointerType === 'touch' || state.touchTool === 'wire' || state.wireLocked;
+      state.snapPin = host.findCompatibleSnapPin(wPos, (isTouchInput ? 28 : 18) / state.view.zoom);
       host.markDirty(150);
       return;
     }
@@ -520,6 +718,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
   });
 
   on(window, 'pointerup', (e: PointerEvent) => {
+    clearLongPress();
     activePointers.delete(e.pointerId);
     if (activePointers.size < 2) {
       prevPinchDist = null;
@@ -538,8 +737,19 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
         btnComp.internalState.value = 0;
         soundFX.playClick(false);
         host.evaluateDeterministic();
+        host.onInputChanged?.(btnComp);
       }
       state.activePressId = null;
+    }
+
+    if (state.activeKeypadId) {
+      const kp = state.components.find(c => c.id === state.activeKeypadId);
+      if (kp) {
+        kp.internalState.keypadDown = 0;
+        host.evaluateDeterministic();
+        host.onInputChanged?.(kp);
+      }
+      state.activeKeypadId = null;
     }
 
     if (state.activeGamepadId) {
@@ -547,65 +757,24 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
       if (gp) {
         gp.internalState.gamepadBits = 0;
         host.evaluateDeterministic();
+        host.onInputChanged?.(gp);
       }
       state.activeGamepadId = null;
     }
 
     if (state.mode === 'WIRING' && state.wiringFrom) {
+      const rect = getCanvasRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
       if (state.snapPin) {
-        const outEnd =
-          state.wiringFrom.dir === 'out'
-            ? { compId: state.wiringFrom.compId, pinId: state.wiringFrom.pinId }
-            : { compId: state.snapPin.comp.id, pinId: state.snapPin.pinId };
-        const inEnd =
-          state.wiringFrom.dir === 'in'
-            ? { compId: state.wiringFrom.compId, pinId: state.wiringFrom.pinId }
-            : { compId: state.snapPin.comp.id, pinId: state.snapPin.pinId };
-
-        const exists = state.wires.some(
-          w =>
-            w.fromCompId === outEnd.compId &&
-            w.fromPinId === outEnd.pinId &&
-            w.toCompId === inEnd.compId &&
-            w.toPinId === inEnd.pinId
-        );
-
-        if (!exists) {
-          const srcComp = state.components.find(c => c.id === outEnd.compId);
-          const srcPin = srcComp?.pins.find(p => p.id === outEnd.pinId);
-          const dstComp = state.components.find(c => c.id === inEnd.compId);
-          const dstPin = dstComp?.pins.find(p => p.id === inEnd.pinId);
-          const existingIn = state.wires.filter(w => w.toCompId === inEnd.compId && w.toPinId === inEnd.pinId);
-          const isTri =
-            srcComp?.type === 'TRI_BUFFER' ||
-            existingIn.some(w => state.components.find(c => c.id === w.fromCompId)?.type === 'TRI_BUFFER');
-          if (existingIn.length > 0 && !isTri) {
-            const removedIds = new Set(existingIn.map(w => w.id));
-            if (state.selectedWireId && removedIds.has(state.selectedWireId)) {
-              state.selectedWireId = null;
-            }
-            state.wires = state.wires.filter(w => !(w.toCompId === inEnd.compId && w.toPinId === inEnd.pinId));
-          }
-
-          const wSrc = srcPin?.width || 1;
-          const wDst = dstPin?.width || 1;
-          state.wires.push({
-            id: `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-            fromCompId: outEnd.compId,
-            fromPinId: outEnd.pinId,
-            toCompId: inEnd.compId,
-            toPinId: inEnd.pinId,
-            signal: 0,
-            width: wSrc
-          });
-          if (wSrc !== wDst) {
-            host.showToast(`Bus adaptado de ${wSrc}b a ${wDst}b`, 'warn');
-          }
-          host.spawnRipple(state.snapPin.x, state.snapPin.y, null, 28);
-          soundFX.playPop(920);
-          host.evaluateDeterministic();
-          host.saveHistorySnapshot();
-        }
+        completeWireToPin(state.snapPin);
+      } else if (
+        state.wireLocked &&
+        Math.hypot(sx - state.dragStartScreen.x, sy - state.dragStartScreen.y) < 12
+      ) {
+        // Keep sticky tap-to-wire open for the second pin tap!
+        host.markDirty(150);
+        return;
       }
     } else if (state.mode === 'DRAGGING_WIRE_HANDLE') {
       state.dragWireHandle = null;
@@ -632,11 +801,52 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
 
     state.mode = 'IDLE';
     state.snapGuides = [];
-    state.wiringFrom = null;
+    if (state.wiringFrom || state.wireLocked) {
+      state.wiringFrom = null;
+      state.wireLocked = false;
+      host.onTouchToolChange?.();
+    } else {
+      state.wiringFrom = null;
+      state.wireLocked = false;
+    }
     state.snapPin = null;
     state.marqueeRect = null;
-    mainCanvas.style.cursor = state.spacePressed ? 'grab' : 'default';
+    mainCanvas.style.cursor = state.spacePressed ? 'grab' : state.touchTool === 'pan' ? 'grab' : 'default';
     host.markDirty(200);
+  });
+
+  on(window, 'pointercancel', (e: PointerEvent) => {
+    clearLongPress();
+    activePointers.delete(e.pointerId);
+    if (activePointers.size < 2) {
+      prevPinchDist = null;
+      prevPinchMid = null;
+    }
+    if (state.activePressId) {
+      const btnComp = state.components.find(c => c.id === state.activePressId);
+      if (btnComp && btnComp.type === 'BUTTON') {
+        btnComp.internalState.value = 0;
+        host.evaluateDeterministic();
+        host.onInputChanged?.(btnComp);
+      }
+      state.activePressId = null;
+    }
+    if (state.activeKeypadId) {
+      const kp = state.components.find(c => c.id === state.activeKeypadId);
+      if (kp) {
+        kp.internalState.keypadDown = 0;
+        host.evaluateDeterministic();
+        host.onInputChanged?.(kp);
+      }
+      state.activeKeypadId = null;
+    }
+    state.mode = 'IDLE';
+    state.wiringFrom = null;
+    state.wireLocked = false;
+    state.snapPin = null;
+    state.marqueeRect = null;
+    host.onTouchToolChange?.();
+    host.markDirty(150);
   });
 
   on(mainCanvas, 'wheel', () => host.markInteraction(), { passive: true, capture: true });
@@ -646,7 +856,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     'wheel',
     (e: WheelEvent) => {
       e.preventDefault();
-      const rect = mainCanvas.getBoundingClientRect();
+      const rect = getCanvasRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
       const now = performance.now();
@@ -692,7 +902,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
   on(mainCanvas, 'gesturechange', (e: Event & { scale?: number; clientX?: number; clientY?: number }) => {
     e.preventDefault();
     if (typeof e.scale === 'number' && gestureLastScale > 0) {
-      const rect = mainCanvas.getBoundingClientRect();
+      const rect = getCanvasRect();
       applyZoomAtScreen(
         (e.clientX || rect.left + rect.width / 2) - rect.left,
         (e.clientY || rect.top + rect.height / 2) - rect.top,
@@ -703,10 +913,14 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
   });
 
   on(mainCanvas, 'dblclick', (e: MouseEvent) => {
-    const rect = mainCanvas.getBoundingClientRect();
+    const rect = getCanvasRect();
     const wPos = host.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
     const compHit = host.hitTestComponent(wPos);
     if (compHit) {
+      if (compHit.type === 'CUSTOM_IC') {
+        host.onEnterCustomIC?.(compHit);
+        return;
+      }
       if (settings.dblclickEdit && !INTERACTIVE_SKIP_DBLCLICK.has(compHit.type)) {
         host.openInlineEditor(compHit);
       }
@@ -725,7 +939,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
 
   on(mainCanvas, 'contextmenu', (e: MouseEvent) => {
     e.preventDefault();
-    const rect = mainCanvas.getBoundingClientRect();
+    const rect = getCanvasRect();
     host.showContextMenu(e.clientX, e.clientY, host.screenToWorld(e.clientX - rect.left, e.clientY - rect.top));
   });
 
@@ -765,7 +979,7 @@ export function initCanvasInteraction(host: CanvasInteractionHost): {
     const oy = (minimapCanvas.height - ch * scale) / 2 - minY * scale;
     const wx = (mx - ox) / scale;
     const wy = (my - oy) / scale;
-    const wrapRect = canvasWrap.getBoundingClientRect();
+    const wrapRect = getWrapRect();
     state.view.targetX = wrapRect.width / 2 - wx * state.view.zoom;
     state.view.targetY = wrapRect.height / 2 - wy * state.view.zoom;
     state.view.targetZoom = state.view.zoom;

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { t } from '../i18n';
 import { getDefaultExportName, sanitizeExportFilename } from '../studioHelpers';
 import { ExportKind, StudioActions, StudioUIState } from '../studioTypes';
 import { ModalShell } from './ModalShell';
@@ -8,27 +9,10 @@ interface ExportModalProps {
   actions: StudioActions;
 }
 
-const KIND_META: Record<ExportKind, { title: string; desc: string; buttonLabel: string }> = {
-  lspro: {
-    title: 'Exportar Proyecto (.lspro)',
-    desc: 'Guarda tu circuito completo, cables, memorias y Custom ICs en un archivo nativo .lspro.',
-    buttonLabel: '💾 Descargar .lspro'
-  },
-  png: {
-    title: 'Exportar Captura de Imagen (.png)',
-    desc: 'Descarga una imagen PNG de alta nitidez del lienzo actual.',
-    buttonLabel: '🖼 Descargar .png'
-  },
-  circ: {
-    title: 'Exportar a Logisim-evolution (.circ)',
-    desc: 'Guarda la transcripción XML compatible con Logisim-evolution.',
-    buttonLabel: '💾 Descargar .circ'
-  }
-};
-
 export const ExportModal: React.FC<ExportModalProps> = ({ state, actions }) => {
   const req = state.exportRequest;
   const open = state.activeModal === 'export-modal' && req !== null;
+  const lang = state.language;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('');
 
@@ -39,7 +23,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({ state, actions }) => {
   }, [open, req]);
 
   const kind: ExportKind = req?.kind || 'lspro';
-  const meta = KIND_META[kind];
+  const title =
+    kind === 'lspro'
+      ? t(lang, 'export.lsproTitle')
+      : kind === 'png'
+      ? t(lang, 'export.pngTitle')
+      : t(lang, 'export.circTitle');
+  const desc =
+    kind === 'lspro'
+      ? t(lang, 'export.lsproDesc')
+      : kind === 'png'
+      ? t(lang, 'export.pngDesc')
+      : t(lang, 'export.circDesc');
+  const buttonLabel =
+    kind === 'lspro'
+      ? t(lang, 'export.lsproBtn')
+      : kind === 'png'
+      ? t(lang, 'export.pngBtn')
+      : t(lang, 'export.circBtn');
+
   const finalPreview = sanitizeExportFilename(name, kind);
 
   const handleConfirm = () => {
@@ -51,25 +53,25 @@ export const ExportModal: React.FC<ExportModalProps> = ({ state, actions }) => {
       id="export-modal"
       open={open}
       onClose={actions.closeModal}
-      title={<span>{meta.title}</span>}
-      closeLabel="Cerrar exportación"
+      title={<span>{title}</span>}
+      closeLabel={t(lang, 'export.closeLabel')}
       maxWidth={440}
       initialFocusRef={inputRef}
       footer={
         <>
           <button type="button" className="btn" onClick={actions.closeModal}>
-            Cancelar
+            {t(lang, 'common.cancel')}
           </button>
           <button id="btn-confirm-export" type="button" className="btn btn-accent" onClick={handleConfirm}>
-            {meta.buttonLabel}
+            {buttonLabel}
           </button>
         </>
       }
     >
-      <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{meta.desc}</p>
+      <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{desc}</p>
       <div className="field-group">
         <label className="field-label" htmlFor="export-filename-input">
-          Nombre del archivo (sin extensión o con extensión)
+          {t(lang, 'export.nameLabel')}
         </label>
         <input
           ref={inputRef}
@@ -87,7 +89,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({ state, actions }) => {
           }}
         />
         <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-          Se descargará como: <strong id="export-filename-preview" className="mono" style={{ color: 'var(--accent)' }}>{finalPreview}</strong>
+          {t(lang, 'export.previewLabel')}{' '}
+          <strong id="export-filename-preview" className="mono" style={{ color: 'var(--accent)' }}>
+            {finalPreview}
+          </strong>
         </div>
       </div>
     </ModalShell>

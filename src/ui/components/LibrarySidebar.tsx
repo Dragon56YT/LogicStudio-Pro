@@ -1,5 +1,7 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { CATEGORIES, COMPONENT_CATALOG } from '../../engine/catalog';
+import { getComponentDoc } from '../../engine/componentDocs';
+import { t, translateCategory } from '../i18n';
 import { StudioActions, StudioUIState } from '../studioTypes';
 
 interface LibrarySidebarProps {
@@ -18,6 +20,9 @@ interface LibEntry {
 
 export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }) => {
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const [infoType, setInfoType] = useState<string | null>(null);
+
+  const lang = state.language;
   const query = state.libSearch.trim().toLowerCase();
   const favSet = useMemo(() => new Set(state.favoriteTypes), [state.favoriteTypes]);
   const collapsedSet = useMemo(() => new Set(state.collapsedCats), [state.collapsedCats]);
@@ -44,12 +49,23 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
       }
 
       if (query) {
-        items = items.filter(
-          it =>
+        items = items.filter(it => {
+          if (
             it.name.toLowerCase().includes(query) ||
             it.badge.toLowerCase().includes(query) ||
             it.type.toLowerCase().includes(query)
-        );
+          ) {
+            return true;
+          }
+          if (it.type !== 'CUSTOM_IC') {
+            const d = getComponentDoc(it.type, lang);
+            return (
+              d.summary.toLowerCase().includes(query) ||
+              d.tags.some(tg => tg.toLowerCase().includes(query))
+            );
+          }
+          return false;
+        });
       }
 
       if (items.length === 0 && (cat !== 'Mis Chips (IC)' || state.libFavsOnly || query)) continue;
@@ -58,20 +74,23 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
       out.push({ cat, items, isCollapsed });
     }
     return out;
-  }, [state.libCatFilter, state.customICs, state.libFavsOnly, favSet, query, collapsedSet]);
+  }, [state.libCatFilter, state.customICs, state.libFavsOnly, favSet, query, collapsedSet, lang]);
+
+  const activeDoc = infoType ? getComponentDoc(infoType, lang) : null;
+  const activeMeta = infoType ? COMPONENT_CATALOG.find(c => c.type === infoType) : null;
 
   return (
     <aside id="sidebar-left" className={`sidebar-left${state.libHidden ? ' collapsed' : ''}`}>
       <div className="sidebar-header">
         <div className="sidebar-title-row">
-          <span>Componentes</span>
+          <span>{t(lang, 'lib.title')}</span>
           <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <button
               id="btn-lib-expand"
               type="button"
               className="sidebar-mini-btn"
-              aria-label="Expandir categorías"
-              title="Expandir todas las categorías"
+              aria-label={t(lang, 'lib.expandAll')}
+              title={t(lang, 'lib.expandAll')}
               onClick={actions.expandAllCategories}
             >
               ▾
@@ -80,8 +99,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
               id="btn-lib-collapse"
               type="button"
               className="sidebar-mini-btn"
-              aria-label="Colapsar categorías"
-              title="Colapsar todas las categorías"
+              aria-label={t(lang, 'lib.collapseAll')}
+              title={t(lang, 'lib.collapseAll')}
               onClick={actions.collapseAllCategories}
             >
               ▸
@@ -90,8 +109,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
               id="btn-lib-hide"
               type="button"
               className="sidebar-mini-btn"
-              aria-label="Ocultar biblioteca"
-              title="Ocultar biblioteca (tecla B)"
+              aria-label={t(lang, 'lib.hide')}
+              title={`${t(lang, 'lib.hide')} (B)`}
               onClick={() => actions.setLibraryHidden(true)}
             >
               «
@@ -110,8 +129,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
             type="text"
             className="input-control"
             value={state.libSearch}
-            placeholder="Buscar ALU 64b, CRC16, ADC..."
-            aria-label="Buscar componentes"
+            placeholder={t(lang, 'lib.searchPlaceholder')}
+            aria-label={t(lang, 'lib.searchAria')}
             onChange={e => actions.setLibSearch(e.target.value)}
             onKeyDown={e => {
               if (e.key === 'Escape') {
@@ -125,8 +144,8 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
               id="btn-clear-search"
               type="button"
               className="search-clear-btn"
-              aria-label="Limpiar búsqueda"
-              title="Limpiar búsqueda"
+              aria-label={t(lang, 'lib.clearSearch')}
+              title={t(lang, 'lib.clearSearch')}
               onClick={() => {
                 actions.setLibSearch('');
                 searchRef.current?.focus();
@@ -142,14 +161,14 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
             id="lib-cat-filter"
             className="select-control"
             value={state.libCatFilter}
-            aria-label="Filtrar categoría de componentes"
-            title="Filtrar por categoría"
+            aria-label={t(lang, 'lib.filterCatAria')}
+            title={t(lang, 'lib.filterCatAria')}
             onChange={e => actions.setLibCatFilter(e.target.value)}
           >
-            <option value="ALL">Todas las categorías</option>
+            <option value="ALL">{t(lang, 'lib.allCats')}</option>
             {CATEGORIES.map(c => (
               <option key={c} value={c}>
-                {c}
+                {translateCategory(c, lang)}
               </option>
             ))}
           </select>
@@ -157,22 +176,22 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
             id="btn-lib-favs"
             type="button"
             className={`btn${state.libFavsOnly ? ' btn-active' : ''}`}
-            title="Mostrar solo componentes favoritos"
+            title={t(lang, 'lib.favsTitle')}
             onClick={actions.toggleFavsOnly}
           >
-            ★ Favs
+            {t(lang, 'lib.favsBtn')}
           </button>
         </div>
 
-        <div id="lib-bits-bar" className="lib-bits-bar" title="Ancho de bus predeterminado para componentes escalables">
-          <span className="lib-bits-label">Bus:</span>
+        <div id="lib-bits-bar" className="lib-bits-bar" title={t(lang, 'settings.bitsDesc')}>
+          <span className="lib-bits-label">{t(lang, 'lib.busLabel')}</span>
           {[4, 8, 16, 32, 64].map(bw => (
             <button
               key={bw}
               type="button"
               className={`lib-bit-chip mono${state.defaultBitWidth === bw ? ' active' : ''}`}
               data-bits={bw}
-              aria-label={`Ancho predeterminado ${bw} bits`}
+              aria-label={`${bw} bits`}
               onClick={() => actions.setDefaultBitWidth(bw)}
             >
               {bw}b
@@ -182,17 +201,19 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
 
         {state.recentTypes.length > 0 && (
           <div id="lib-recent-strip" className="lib-recent-strip">
-            <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', fontWeight: 700 }}>Recientes:</span>
-            {state.recentTypes.map(t => {
-              const m = COMPONENT_CATALOG.find(c => c.type === t);
+            <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', fontWeight: 700 }}>
+              {t(lang, 'lib.recentLabel')}
+            </span>
+            {state.recentTypes.map(typeId => {
+              const m = COMPONENT_CATALOG.find(c => c.type === typeId);
               if (!m) return null;
               return (
                 <button
-                  key={t}
+                  key={typeId}
                   type="button"
                   className="lib-recent-chip mono"
-                  title={`Añadir ${m.name}`}
-                  onClick={() => actions.addComponentFromLibrary(t)}
+                  title={m.name}
+                  onClick={() => actions.addComponentFromLibrary(typeId)}
                 >
                   {m.badge || m.type}
                 </button>
@@ -202,12 +223,47 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
         )}
       </div>
 
+      {activeDoc && (
+        <div id="lib-doc-popover" className="lib-doc-popover">
+          <div className="lib-doc-pop-head">
+            <strong>{activeMeta?.name || activeDoc.type}</strong>
+            <button
+              id="btn-close-lib-doc"
+              type="button"
+              className="lib-ic-btn"
+              aria-label={t(lang, 'common.close')}
+              onClick={() => setInfoType(null)}
+            >
+              ✕
+            </button>
+          </div>
+          <p className="lib-doc-pop-text">{activeDoc.summary}</p>
+          <p className="lib-doc-pop-tip">{activeDoc.howToUse}</p>
+          {activeDoc.companions.length > 0 && (
+            <div className="lib-doc-pop-comps">
+              {activeDoc.companions.map(cType => {
+                const cm = COMPONENT_CATALOG.find(x => x.type === cType);
+                return (
+                  <button
+                    key={cType}
+                    type="button"
+                    className="lib-recent-chip mono"
+                    title={`${t(lang, 'insp.addCompanion')}: ${cm?.name || cType}`}
+                    onClick={() => actions.addComponentFromLibrary(cType)}
+                  >
+                    + {cm?.badge || cType}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       <div id="library-container" className="library-scroll">
         {categoriesToRender.length === 0 ? (
           <div className="lib-empty">
-            {state.libFavsOnly
-              ? 'No tienes favoritos aún. Pulsa ☆ en cualquier componente para fijarlo.'
-              : 'Sin coincidencias en el catálogo.'}
+            {state.libFavsOnly ? t(lang, 'lib.emptyFavs') : t(lang, 'lib.emptySearch')}
           </div>
         ) : (
           categoriesToRender.map(({ cat, items, isCollapsed }) => (
@@ -219,7 +275,7 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
                 onClick={() => actions.toggleCategoryCollapsed(cat)}
               >
                 <span>
-                  {cat} ({items.length})
+                  {translateCategory(cat, lang)} ({items.length})
                 </span>
                 <span className={`chev${isCollapsed ? '' : ' open'}`}>▸</span>
               </button>
@@ -235,20 +291,21 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
                         padding: 8
                       }}
                     >
-                      Aún no has empaquetado ningún chip IC.
+                      {t(lang, 'lib.emptyCustomICs')}
                     </div>
                   ) : (
                     items.map(item => {
                       const isFav = favSet.has(item.type);
                       const thumbUrl = item.type === 'CUSTOM_IC' ? null : actions.getLibThumb(item.type);
+                      const itemDoc = item.type === 'CUSTOM_IC' ? null : getComponentDoc(item.type, lang);
                       return (
                         <div key={`${item.type}_${item.icDefId || ''}`} className="lib-item-card">
                           <button
                             type="button"
                             className="lib-item"
                             draggable
-                            aria-label={`Añadir ${item.name}`}
-                            title={`Arrastra al lienzo o haz clic para añadir ${item.name}`}
+                            aria-label={item.name}
+                            title={itemDoc ? `${item.name} — ${itemDoc.summary}` : item.name}
                             onDragStart={e => {
                               e.dataTransfer?.setData(
                                 'text/plain',
@@ -269,16 +326,55 @@ export const LibrarySidebar: React.FC<LibrarySidebarProps> = ({ state, actions }
                             )}
                             <span className="lib-item-name">{item.name}</span>
                           </button>
-                          {item.type !== 'CUSTOM_IC' && (
-                            <button
-                              type="button"
-                              className={`lib-fav-btn${isFav ? ' active' : ''}`}
-                              aria-label={isFav ? `Quitar ${item.name} de favoritos` : `Marcar ${item.name} como favorito`}
-                              title={isFav ? 'Quitar de favoritos' : 'Marcar como favorito'}
-                              onClick={() => actions.toggleFavoriteType(item.type)}
-                            >
-                              {isFav ? '★' : '☆'}
-                            </button>
+
+                          {item.type === 'CUSTOM_IC' && item.icDefId ? (
+                            <div className="lib-ic-actions">
+                              <button
+                                id={`btn-lib-edit-ic-${item.icDefId}`}
+                                type="button"
+                                className="lib-ic-btn"
+                                aria-label={t(lang, 'lib.editIcAria', { name: item.name })}
+                                title={t(lang, 'lib.editIcTitle')}
+                                onClick={() => actions.enterCustomICEditor(item.icDefId!, true)}
+                              >
+                                ✎
+                              </button>
+                              <button
+                                id={`btn-lib-del-ic-${item.icDefId}`}
+                                type="button"
+                                className="lib-ic-btn danger"
+                                aria-label={t(lang, 'lib.deleteIcAria', { name: item.name })}
+                                title={t(lang, 'lib.deleteIcTitle')}
+                                onClick={() => actions.deleteCustomIC(item.icDefId!)}
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className={`lib-fav-btn${isFav ? ' active' : ''}`}
+                                aria-label={`${isFav ? '★' : '☆'} ${item.name}`}
+                                title={item.name}
+                                onClick={() => actions.toggleFavoriteType(item.type)}
+                              >
+                                {isFav ? '★' : '☆'}
+                              </button>
+                              <button
+                                type="button"
+                                className={`lib-info-btn${infoType === item.type ? ' active' : ''}`}
+                                data-info-type={item.type}
+                                aria-label={`${t(lang, 'lib.infoBtnAria')}: ${item.name}`}
+                                title={itemDoc?.summary || item.name}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setInfoType(cur => (cur === item.type ? null : item.type));
+                                }}
+                              >
+                                ?
+                              </button>
+                            </>
                           )}
                         </div>
                       );

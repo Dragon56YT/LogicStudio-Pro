@@ -1,18 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   COMPONENT_CATALOG,
-  createComponent,
   getSplitterChunks,
+  normalizeRayConfig,
   syncComponentPins
 } from '../../engine/catalog';
+import { getComponentDoc } from '../../engine/componentDocs';
+import { DEFAULT_DOOM_MAP } from '../../engine/simulator';
 import {
   LogicComponent,
   PinSignal,
+  RaycastMode,
+  RaycastPalette,
   formatSignalHex,
   maskBits,
   toUintN
 } from '../../engine/types';
 import { LED_PALETTE } from '../canvasRenderer';
+import { t } from '../i18n';
 import { GROUP_COLORS, WIRE_COLORS, formatWireBases } from '../studioHelpers';
 import { StudioActions, StudioUIState } from '../studioTypes';
 
@@ -26,18 +31,19 @@ const BIT_RESTRICTED_LIST = new Set([
   'ALU_N', 'ADDER_N', 'SUB_N', 'MULT_N', 'DIV_N', 'SHIFTER_N', 'COMP_N', 'COMP_WIN_N', 'INC_DEC_N',
   'ABS_NEG_N', 'MIN_MAX_N', 'POPCOUNT_N', 'MAC_N', 'SAT_ADDER_N', 'SQRT_N', 'CROSSBAR_2X2',
   'REG_N', 'REG_FILE_N', 'FIFO_N', 'COUNTER_N', 'MOD_COUNTER_N', 'WATCHDOG_N', 'STOPWATCH_N',
-  'SHIFT_REG_N', 'TIMER_N', 'LFSR_N', 'STACK_LIFO', 'PARITY_N',
-  'BIN2GRAY_N', 'GRAY2BIN_N', 'SPLITTER', 'MERGER', 'BIT_EXTEND', 'BUS_SLICE', 'BUS_PACK4', 'BUS_UNPACK4'
+  'SHIFT_REG_N', 'PISO_N', 'SIPO_N', 'TIMER_N', 'LFSR_N', 'STACK_LIFO', 'PARITY_N',
+  'BIN2GRAY_N', 'GRAY2BIN_N', 'BIN2BCD_N', 'BCD2BIN_N', 'THERM_ENC_N',
+  'SPLITTER', 'MERGER', 'BIT_EXTEND', 'BUS_SLICE', 'BUS_PACK4', 'BUS_UNPACK4'
 ]);
 
 const SIGNED_CAPABLE_TYPES = new Set([
   'ALU_N', 'MULT_N', 'DIV_N', 'COMP_N', 'ABS_NEG_N', 'MIN_MAX_N', 'BIT_EXTEND',
-  'MAC_N', 'DEC_DISPLAY_N', 'SAT_ADDER_N', 'COMP_WIN_N'
+  'MAC_N', 'DEC_DISPLAY_N', 'SAT_ADDER_N', 'COMP_WIN_N', 'CLAMP_N'
 ]);
 
 const COLOR_CAPABLE_TYPES = new Set([
   'LED', 'SEG7_DISPLAY', 'SEG7_MULTI', 'HEX_DISPLAY', 'HEX_DISPLAY_N', 'DEC_DISPLAY_N',
-  'LED_BAR_4', 'LED_BAR_8', 'LCD_TEXT', 'LED_MATRIX_4X4', 'LED_MATRIX_8X8', 'VU_METER_N'
+  'SEG14_DISPLAY', 'OSCOPE_XY', 'LED_BAR_4', 'LED_BAR_8', 'LCD_TEXT', 'LED_MATRIX_4X4', 'LED_MATRIX_8X8', 'VU_METER_N'
 ]);
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }) => {
@@ -50,6 +56,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
     : null;
 
   const isVisible = Boolean(selectedWire || state.selectedIds.length > 1 || comp);
+  const rayRadarRef = useRef<HTMLCanvasElement | null>(null);
 
   // Local draft states so 150ms liveTick updates never disrupt active typing
   const [posXDraft, setPosXDraft] = useState('0');
@@ -106,16 +113,110 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
     }
   }, [comp, state.liveTick]);
 
+  // 2D Top-Down X-Ray Radar Visualizer for RAYCAST_CORE
+  useEffect(() => {
+    if (!comp || comp.type !== 'RAYCAST_CORE') return;
+    const cv = rayRadarRef.current;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+
+    const W = cv.width;
+    const H = cv.height;
+    const cell = W / 16;
+    const st = comp.internalState;
+    const cfg = normalizeRayConfig(comp.rayConfig);
+    const map = st.rcMap && st.rcMap.length >= 256 ? st.rcMap : DEFAULT_DOOM_MAP;
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#070b14';
+    ctx.fillRect(0, 0, W, H);
+
+    // Wall tiles 16x16
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const v = Number(map[y * 16 + x] || 0);
+        if (v > 0) {
+          if (cfg.palette === 'blueprint') ctx.fillStyle = v === 3 ? '#38bdf8' : '#1d4ed8';
+          else if (cfg.palette === 'mono') ctx.fillStyle = v === 3 ? '#f8fafc' : '#64748b';
+          else if (cfg.palette === 'cyber') ctx.fillStyle = v === 3 ? '#10b981' : v === 2 ? '#a855f7' : '#0ea5e9';
+          else ctx.fillStyle = v === 3 ? '#10b981' : v === 2 ? '#2563eb' : v === 4 ? '#f59e0b' : '#dc2626';
+          ctx.fillRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
+        } else {
+          ctx.fillStyle = 'rgba(148,163,184,0.06)';
+          ctx.fillRect(x * cell + 0.5, y * cell + 0.5, cell - 1, cell - 1);
+        }
+      }
+    }
+
+    const px = typeof st.rcX === 'number' ? st.rcX : 2.5;
+    const py = typeof st.rcY === 'number' ? st.rcY : 2.5;
+    const ang = typeof st.rcAng === 'number' ? st.rcAng : 0.45;
+    const halfFov = ((cfg.fovDeg * Math.PI) / 180) / 2;
+
+    // 17 DDA ray samples for live FOV cone
+    ctx.strokeStyle = cfg.palette === 'blueprint' ? 'rgba(56,189,248,0.48)' : 'rgba(0,245,212,0.48)';
+    ctx.lineWidth = 1;
+    for (let r = 0; r < 17; r++) {
+      const rayA = ang - halfFov + (r / 16) * halfFov * 2;
+      const dx = Math.cos(rayA);
+      const dy = Math.sin(rayA);
+      let d = 0.1;
+      while (d < 18) {
+        const tx = Math.floor(px + dx * d);
+        const ty = Math.floor(py + dy * d);
+        if (tx < 0 || ty < 0 || tx >= 16 || ty >= 16 || (map[ty * 16 + tx] || 0) > 0) break;
+        d += 0.15;
+      }
+      ctx.beginPath();
+      ctx.moveTo(px * cell, py * cell);
+      ctx.lineTo((px + dx * d) * cell, (py + dy * d) * cell);
+      ctx.stroke();
+    }
+
+    // Center ray highlight
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(px * cell, py * cell);
+    ctx.lineTo((px + Math.cos(ang) * Math.min(16, st.rcHitDist || 4)) * cell, (py + Math.sin(ang) * Math.min(16, st.rcHitDist || 4)) * cell);
+    ctx.stroke();
+
+    // Entity marker if enabled
+    if (cfg.showEntities && (st.rcEnemyHp ?? 3) > 0 && typeof st.rcEnemyX === 'number' && typeof st.rcEnemyY === 'number') {
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath();
+      ctx.arc(st.rcEnemyX * cell, st.rcEnemyY * cell, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Player heading arrow
+    ctx.save();
+    ctx.translate(px * cell, py * cell);
+    ctx.rotate(ang);
+    ctx.fillStyle = '#00f5d4';
+    ctx.beginPath();
+    ctx.moveTo(5, 0);
+    ctx.lineTo(-3.5, -3);
+    ctx.lineTo(-2, 0);
+    ctx.lineTo(-3.5, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }, [comp, state.liveTick]);
+
+  const lang = state.language;
+
   if (!isVisible) {
     return (
       <aside id="sidebar-right" className="sidebar-right hidden">
         <div className="inspector-header">
-          <span id="inspector-title">Propiedades</span>
+          <span id="inspector-title">{t(lang, 'insp.title')}</span>
           <button
             id="btn-close-inspector"
             type="button"
             className="btn btn-icon"
-            aria-label="Cerrar inspector"
+            aria-label={t(lang, 'insp.close')}
             style={{ width: 24, height: 24 }}
             onClick={actions.clearSelection}
           >
@@ -127,15 +228,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
     );
   }
 
-  let titleText = 'Propiedades';
+  let titleText = t(lang, 'insp.title');
   if (selectedWire) {
     const pw = selectedWire.width || 1;
-    titleText = pw > 1 ? `Bus (${pw} bits)` : 'Conductor Seleccionado';
+    titleText = pw > 1 ? t(lang, 'insp.busTitle', { bits: pw }) : t(lang, 'insp.wireTitle');
   } else if (state.selectedIds.length > 1) {
-    titleText = `${state.selectedIds.length} Seleccionados`;
+    titleText = t(lang, 'insp.multiTitle', { n: state.selectedIds.length });
   } else if (comp) {
-    const meta = COMPONENT_CATALOG.find(m => m.type === comp.type);
-    titleText = meta ? meta.name : comp.type;
+    if (comp.type === 'CUSTOM_IC') {
+      const def = state.customICs.find(ic => ic.id === comp.icDefId);
+      titleText = def ? `IC: ${def.name}` : comp.label || 'Custom IC';
+    } else {
+      const meta = COMPONENT_CATALOG.find(m => m.type === comp.type);
+      titleText = meta ? meta.name : comp.type;
+    }
   }
 
   const renderWireBody = () => {
@@ -149,7 +255,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
       <>
         <div className="insp-id-card">
           <div className="insp-id-row">
-            <span style={{ color: 'var(--text-muted)' }}>Origen → Destino</span>
+            <span style={{ color: 'var(--text-muted)' }}>
+              {lang === 'en' ? 'Source → Target' : 'Origen → Destino'}
+            </span>
             <span className="mono" style={{ color: 'var(--accent)', fontWeight: 700 }}>
               {pw} bit(s)
             </span>
@@ -169,7 +277,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
             <strong id="insp-wire-dec">{bases.dec}</strong>
           </div>
           <div className="insp-id-row">
-            <span>Signo:</span>
+            <span>{lang === 'en' ? 'Signed:' : 'Signo:'}</span>
             <strong id="insp-wire-sdec">{bases.sdec}</strong>
           </div>
           <div className="insp-id-row">
@@ -180,7 +288,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
 
         <div className="field-group">
           <label className="field-label">
-            Color Personalizado y Curvatura ({Math.round(selectedWire.curveOffset || 0)} px)
+            {lang === 'en' ? 'Custom Color & Curve' : 'Color Personalizado y Curvatura'} ({Math.round(selectedWire.curveOffset || 0)} px)
           </label>
           <div className="color-swatches">
             <button
@@ -220,16 +328,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
                 selectedWire.curveOffset = 0;
                 selectedWire.waypoints = undefined;
               }, { saveHistory: true, evaluate: false });
-              actions.showToast('Trazado del cable reiniciado');
+              actions.showToast(lang === 'en' ? 'Wire routing reset' : 'Trazado del cable reiniciado');
             }}
           >
-            ↺ Resetear Trazado (Doble clic)
+            ↺ {lang === 'en' ? 'Reset Routing (Double-click)' : 'Resetear Trazado (Doble clic)'}
           </button>
         </div>
 
         <div className="tool-grid two">
           <button id="insp-wire-zoom" type="button" className="btn" onClick={actions.zoomSelection}>
-            🔍 Enfocar
+            🔍 {lang === 'en' ? 'Focus' : 'Enfocar'}
           </button>
           <button
             id="insp-wire-tunnel"
@@ -237,66 +345,117 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
             className="btn"
             onClick={() => actions.convertWireToTunnel(selectedWire.id)}
           >
-            📡 A Túnel
+            📡 {lang === 'en' ? 'To Tunnel' : 'A Túnel'}
           </button>
         </div>
         <button id="insp-del-wire" type="button" className="btn btn-danger" onClick={actions.deleteSelection}>
-          Eliminar Conductor (Supr)
+          {lang === 'en' ? 'Delete Wire (Del)' : 'Eliminar Conductor (Supr)'}
         </button>
       </>
     );
   };
 
-  const renderMultiBody = () => (
-    <>
-      <div className="field-group">
-        <label className="field-label">Alinear selección</label>
-        <div className="tool-grid">
-          <button type="button" className="btn" title="Alinear a la izquierda" onClick={() => actions.alignSelection('left')}>⇤</button>
-          <button type="button" className="btn" title="Centrar horizontalmente" onClick={() => actions.alignSelection('hcenter')}>↔</button>
-          <button type="button" className="btn" title="Alinear a la derecha" onClick={() => actions.alignSelection('right')}>⇥</button>
-          <button type="button" className="btn" title="Alinear arriba" onClick={() => actions.alignSelection('top')}>⤒</button>
-          <button type="button" className="btn" title="Centrar verticalmente" onClick={() => actions.alignSelection('vcenter')}>↕</button>
-          <button type="button" className="btn" title="Alinear abajo" onClick={() => actions.alignSelection('bottom')}>⤓</button>
-          <button type="button" className="btn" title="Distribuir horizontalmente (3+)" onClick={() => actions.alignSelection('dist-h')}>⇹ Dist. H</button>
-          <button type="button" className="btn" title="Distribuir verticalmente (3+)" onClick={() => actions.alignSelection('dist-v')}>⇳ Dist. V</button>
-        </div>
-      </div>
+  const renderMultiBody = () => {
+    const selectedSet = new Set(state.selectedIds);
+    const scalableComps = state.components.filter(
+      c => selectedSet.has(c.id) && COMPONENT_CATALOG.find(m => m.type === c.type)?.scalableBits
+    );
 
-      <div className="field-group">
-        <label className="field-label">Orientación</label>
-        <div className="tool-grid two">
-          <button id="insp-rot-multi" type="button" className="btn" onClick={() => actions.rotateSelection(1)}>⟳ Rotar (R)</button>
-          <button id="insp-flip-multi" type="button" className="btn" onClick={actions.flipSelection}>⇋ Voltear (H)</button>
-        </div>
-      </div>
+    const applyBatchBits = (targetBits: number) => {
+      actions.mutateCircuit(() => {
+        for (const c of scalableComps) {
+          let nextB = targetBits;
+          if (c.type === 'LED_BAR_8') nextB = Math.max(4, Math.min(32, targetBits));
+          else if (c.type === 'THERM_ENC_N') nextB = Math.max(4, Math.min(32, targetBits));
+          else if (c.type === 'BIN2BCD_N' || c.type === 'BCD2BIN_N') nextB = Math.min(16, Math.max(4, targetBits));
+          else if (BIT_RESTRICTED_LIST.has(c.type)) nextB = Math.max(4, Math.min(64, targetBits));
+          c.bits = nextB;
+          syncComponentPins(c, state.customICs);
+        }
+      }, { saveHistory: true, evaluate: true });
+      actions.showToast(
+        lang === 'en'
+          ? `Bus width set to ${targetBits}b on ${scalableComps.length} component(s)`
+          : `Ancho cambiado a ${targetBits}b en ${scalableComps.length} componente(s)`
+      );
+    };
 
-      <div className="field-group">
-        <label className="field-label">Agrupar y Organización</label>
-        <div className="tool-grid two">
-          <button id="insp-group-multi" type="button" className="btn btn-accent" onClick={() => actions.groupSelection()}>⊞ Agrupar (Ctrl+G)</button>
-          <button id="insp-ungroup-multi" type="button" className="btn" onClick={actions.ungroupSelection}>⊟ Desagrupar</button>
-          <button id="insp-zoom-multi" type="button" className="btn" onClick={actions.zoomSelection}>🔍 Zoom (Shift+F)</button>
-          <button id="insp-tunnels-multi" type="button" className="btn" onClick={() => actions.convertLongWiresToTunnels(0, true)}>📡 Cables→Túnel</button>
-        </div>
-      </div>
+    return (
+      <>
+        {scalableComps.length > 0 && (
+          <div className="field-group">
+            <label className="field-label">
+              {t(lang, 'insp.batchBitsLabel')} ({scalableComps.length})
+            </label>
+            <div className="insp-bit-chips">
+              {[4, 8, 16, 32, 64].map(w => (
+                <button
+                  key={w}
+                  type="button"
+                  className="insp-bit-chip mono"
+                  onClick={() => applyBatchBits(w)}
+                >
+                  {w}b
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
-      <button id="insp-dup-multi" type="button" className="btn" onClick={actions.duplicateSelection}>Duplicar Selección (Ctrl+D)</button>
-      <button id="insp-del-multi" type="button" className="btn btn-danger" onClick={actions.deleteSelection}>Eliminar Selección (Supr)</button>
-    </>
-  );
+        <div className="field-group">
+          <label className="field-label">{lang === 'en' ? 'Align selection' : 'Alinear selección'}</label>
+          <div className="tool-grid">
+            <button type="button" className="btn" title="Alinear a la izquierda" onClick={() => actions.alignSelection('left')}>⇤</button>
+            <button type="button" className="btn" title="Centrar horizontalmente" onClick={() => actions.alignSelection('hcenter')}>↔</button>
+            <button type="button" className="btn" title="Alinear a la derecha" onClick={() => actions.alignSelection('right')}>⇥</button>
+            <button type="button" className="btn" title="Alinear arriba" onClick={() => actions.alignSelection('top')}>⤒</button>
+            <button type="button" className="btn" title="Centrar verticalmente" onClick={() => actions.alignSelection('vcenter')}>↕</button>
+            <button type="button" className="btn" title="Alinear abajo" onClick={() => actions.alignSelection('bottom')}>⤓</button>
+            <button type="button" className="btn" title="Distribuir horizontalmente (3+)" onClick={() => actions.alignSelection('dist-h')}>⇹ Dist. H</button>
+            <button type="button" className="btn" title="Distribuir verticalmente (3+)" onClick={() => actions.alignSelection('dist-v')}>⇳ Dist. V</button>
+          </div>
+        </div>
+
+        <div className="field-group">
+          <label className="field-label">{lang === 'en' ? 'Orientation' : 'Orientación'}</label>
+          <div className="tool-grid two">
+            <button id="insp-rot-multi" type="button" className="btn" onClick={() => actions.rotateSelection(1)}>⟳ {lang === 'en' ? 'Rotate (R)' : 'Rotar (R)'}</button>
+            <button id="insp-flip-multi" type="button" className="btn" onClick={actions.flipSelection}>⇋ {lang === 'en' ? 'Flip (H)' : 'Voltear (H)'}</button>
+          </div>
+        </div>
+
+        <div className="field-group">
+          <label className="field-label">{lang === 'en' ? 'Grouping & Layout' : 'Agrupar y Organización'}</label>
+          <div className="tool-grid two">
+            <button id="insp-group-multi" type="button" className="btn btn-accent" onClick={() => actions.groupSelection()}>⊞ {lang === 'en' ? 'Group (Ctrl+G)' : 'Agrupar (Ctrl+G)'}</button>
+            <button id="insp-ungroup-multi" type="button" className="btn" onClick={actions.ungroupSelection}>⊟ {lang === 'en' ? 'Ungroup' : 'Desagrupar'}</button>
+            <button id="insp-zoom-multi" type="button" className="btn" onClick={actions.zoomSelection}>🔍 Zoom (Shift+F)</button>
+            <button id="insp-tunnels-multi" type="button" className="btn" onClick={() => actions.convertLongWiresToTunnels(0, true)}>📡 {lang === 'en' ? 'Wires→Tunnel' : 'Cables→Túnel'}</button>
+          </div>
+        </div>
+
+        <button id="insp-dup-multi" type="button" className="btn" onClick={actions.duplicateSelection}>
+          {lang === 'en' ? 'Duplicate Selection (Ctrl+D)' : 'Duplicar Selección (Ctrl+D)'}
+        </button>
+        <button id="insp-del-multi" type="button" className="btn btn-danger" onClick={actions.deleteSelection}>
+          {lang === 'en' ? 'Delete Selection (Del)' : 'Eliminar Selección (Supr)'}
+        </button>
+      </>
+    );
+  };
 
   const renderSingleBody = () => {
     if (!comp) return null;
     const meta = COMPONENT_CATALOG.find(m => m.type === comp.type);
+    const doc = getComponentDoc(comp.type, lang);
     const b = Math.max(1, Math.min(64, comp.bits || 1));
 
     const bitOpts =
-      comp.type === 'LED_BAR_8'
-        ? [8, 16]
-        : comp.type === 'BIN2BCD_N'
+      comp.type === 'LED_BAR_8' || comp.type === 'THERM_ENC_N'
+        ? [4, 8, 16, 32]
+        : comp.type === 'BIN2BCD_N' || comp.type === 'BCD2BIN_N'
         ? [4, 8, 16]
-        : comp.type === 'RAM_N' || comp.type === 'ROM_N' || comp.type === 'DUAL_RAM_N'
+        : comp.type === 'RAM_N' || comp.type === 'ROM_N' || comp.type === 'DUAL_RAM_N' || comp.type === 'PISO_N' || comp.type === 'SIPO_N'
         ? [4, 8, 16, 32, 64]
         : BIT_RESTRICTED_LIST.has(comp.type)
         ? [2, 4, 8, 16, 32, 64]
@@ -342,6 +501,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
     const ab = Math.max(4, Math.min(16, comp.addrBits || 8));
     const addrOptions = Array.from(new Set([4, 5, 6, 8, 10, 12, 14, 16, ab])).sort((a, c) => a - c);
 
+    const rayCfg = comp.type === 'RAYCAST_CORE' ? normalizeRayConfig(comp.rayConfig) : null;
+    const raySt = comp.internalState;
+
     return (
       <>
         <div className="insp-id-card">
@@ -354,9 +516,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
               type="button"
               className="btn"
               style={{ height: 20, fontSize: 10, padding: '0 6px' }}
-              onClick={() => actions.copyText(comp.id, `ID "${comp.id}" copiado`)}
+              onClick={() => actions.copyText(comp.id, `ID "${comp.id}" ${lang === 'en' ? 'copied' : 'copiado'}`)}
             >
-              Copiar ID
+              {lang === 'en' ? 'Copy ID' : 'Copiar ID'}
             </button>
           </div>
           <div className="insp-xy-grid">
@@ -393,9 +555,52 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
           </div>
         </div>
 
+        <details id="insp-doc-card" className="insp-details insp-doc-card" open>
+          <summary>{t(lang, 'insp.docTitle')}</summary>
+          <div className="insp-doc-body">
+            <p className="insp-doc-summary">{doc.summary}</p>
+            <p className="insp-doc-howto">
+              <strong>{t(lang, 'insp.docHowTo')}:</strong> {doc.howToUse}
+            </p>
+            {doc.companions.length > 0 && (
+              <div className="insp-doc-companions">
+                <span className="insp-doc-comp-label">{t(lang, 'insp.companionsLabel')}:</span>
+                <div className="insp-companion-list">
+                  {doc.companions.map(cType => {
+                    const cMeta = COMPONENT_CATALOG.find(m => m.type === cType);
+                    const cName = cMeta ? cMeta.name : cType;
+                    return (
+                      <div key={cType} className="insp-companion-pill">
+                        {comp.type !== 'CUSTOM_IC' && comp.type !== 'LABEL' && (
+                          <button
+                            type="button"
+                            className="insp-comp-swap"
+                            title={`${t(lang, 'insp.swapTo')}: ${cName}`}
+                            onClick={() => actions.swapComponentType(comp.id, cType)}
+                          >
+                            ⇄ {cMeta?.badge || cType}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="insp-comp-add"
+                          title={`${t(lang, 'insp.addCompanion')}: ${cName}`}
+                          onClick={() => actions.addComponentFromLibrary(cType)}
+                        >
+                          +
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        </details>
+
         {comp.type === 'LABEL' ? (
           <div className="field-group">
-            <label className="field-label" htmlFor="insp-note">Texto de la Nota</label>
+            <label className="field-label" htmlFor="insp-note">{lang === 'en' ? 'Note Text' : 'Texto de la Nota'}</label>
             <input
               id="insp-note"
               type="text"
@@ -413,7 +618,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
           </div>
         ) : (
           <div className="field-group">
-            <label className="field-label" htmlFor="insp-label">Etiqueta del Componente</label>
+            <label className="field-label" htmlFor="insp-label">{lang === 'en' ? 'Component Label' : 'Etiqueta del Componente'}</label>
             <input
               id="insp-label"
               type="text"
@@ -432,9 +637,397 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
           </div>
         )}
 
-        {meta?.scalableBits && (
+        {comp.type === 'CUSTOM_IC' && (() => {
+          const icDef = state.customICs.find(ic => ic.id === comp.icDefId);
+          const inCount = icDef ? icDef.inputs.length : comp.pins.filter(p => p.dir === 'in').length;
+          const outCount = icDef ? icDef.outputs.length : comp.pins.filter(p => p.dir === 'out').length;
+          return (
+            <div className="insp-id-card">
+              <div className="insp-id-row">
+                <strong style={{ color: 'var(--accent)' }}>{icDef?.name || comp.label || 'Custom IC'}</strong>
+                <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                  {t(lang, 'insp.icPinsCount', { ins: inCount, outs: outCount })}
+                </span>
+              </div>
+              <button
+                id="insp-edit-ic"
+                type="button"
+                className="btn btn-accent"
+                onClick={() => actions.enterCustomICEditor(comp.id, false)}
+              >
+                {t(lang, 'insp.editIcBtn')}
+              </button>
+            </div>
+          );
+        })()}
+
+        {comp.type === 'RAYCAST_CORE' && rayCfg && (
+          <div id="insp-ray-studio" className="insp-id-card insp-ray-card">
+            <div className="insp-id-row">
+              <strong style={{ color: 'var(--accent)', fontSize: 11.5 }}>{t(lang, 'ray.title')}</strong>
+              <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                {rayCfg.mode.toUpperCase()}
+              </span>
+            </div>
+
+            <div className="insp-ray-radar-wrap">
+              <canvas
+                ref={rayRadarRef}
+                id="insp-ray-radar"
+                width={144}
+                height={144}
+                className="insp-ray-radar"
+              />
+              <div className="insp-ray-telemetry mono">
+                <div>POS: ({(raySt.rcX ?? 2.5).toFixed(1)}, {(raySt.rcY ?? 2.5).toFixed(1)})</div>
+                <div>ANG: {Math.round((((raySt.rcAng ?? 0) * 180) / Math.PI + 360) % 360)}°</div>
+                <div>DIST: {(raySt.rcHitDist ?? 4).toFixed(2)}u</div>
+                <div>{rayCfg.mode === 'fps' ? `KILLS: ${raySt.rcKills ?? 0}` : `COL: ${raySt.rcColIdx ?? 0}`}</div>
+                <button
+                  id="insp-ray-reset-pos"
+                  type="button"
+                  className="btn"
+                  style={{ height: 22, fontSize: 10, marginTop: 4 }}
+                  onClick={() => {
+                    actions.mutateCircuit(() => {
+                      comp.internalState.rcX = 2.5;
+                      comp.internalState.rcY = 2.5;
+                      comp.internalState.rcAng = 0.45;
+                      comp.internalState.rcEnemyHp = 3;
+                      comp.internalState.rcEnemyX = 8.5;
+                      comp.internalState.rcEnemyY = 7.5;
+                      comp.internalState.rcColIdx = 0;
+                    }, { saveHistory: false, evaluate: true });
+                  }}
+                >
+                  ↺ {t(lang, 'ray.resetPos')}
+                </button>
+              </div>
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="insp-ray-mode">{t(lang, 'ray.mode')}</label>
+              <select
+                id="insp-ray-mode"
+                className="select-control"
+                value={rayCfg.mode}
+                onChange={e => {
+                  const mode = e.target.value as RaycastMode;
+                  actions.mutateCircuit(() => {
+                    comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, mode });
+                  }, { saveHistory: true, evaluate: true });
+                }}
+              >
+                <option value="fps">{t(lang, 'ray.modeFps')}</option>
+                <option value="explorer">{t(lang, 'ray.modeExplorer')}</option>
+                <option value="architectural">{t(lang, 'ray.modeArch')}</option>
+                <option value="radar_depth">{t(lang, 'ray.modeDepth')}</option>
+              </select>
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="insp-ray-palette">{t(lang, 'ray.palette')}</label>
+              <select
+                id="insp-ray-palette"
+                className="select-control"
+                value={rayCfg.palette}
+                onChange={e => {
+                  const palette = e.target.value as RaycastPalette;
+                  actions.mutateCircuit(() => {
+                    comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, palette });
+                  }, { saveHistory: true, evaluate: true });
+                }}
+              >
+                <option value="doom">DOOM Retro</option>
+                <option value="cyber">Cyber Neon</option>
+                <option value="blueprint">Blueprint CAD</option>
+                <option value="mono">Lidar Mono</option>
+              </select>
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="insp-ray-fov">
+                FOV ({rayCfg.fovDeg}°)
+              </label>
+              <input
+                id="insp-ray-fov"
+                type="range"
+                min={45}
+                max={110}
+                step={5}
+                value={rayCfg.fovDeg}
+                style={{ accentColor: 'var(--accent)' }}
+                onChange={e => {
+                  const fovDeg = Number(e.target.value);
+                  actions.mutateCircuit(() => {
+                    comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, fovDeg });
+                  }, { saveHistory: false, evaluate: true });
+                }}
+                onPointerUp={() => actions.mutateCircuit(() => {}, { saveHistory: true, evaluate: false })}
+              />
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="insp-ray-speed">
+                {t(lang, 'ray.moveSpeed')} ({rayCfg.moveSpeed.toFixed(2)})
+              </label>
+              <input
+                id="insp-ray-speed"
+                type="range"
+                min={0.05}
+                max={0.35}
+                step={0.02}
+                value={rayCfg.moveSpeed}
+                style={{ accentColor: 'var(--accent)' }}
+                onChange={e => {
+                  const moveSpeed = Number(e.target.value);
+                  actions.mutateCircuit(() => {
+                    comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, moveSpeed });
+                  }, { saveHistory: false, evaluate: false });
+                }}
+                onPointerUp={() => actions.mutateCircuit(() => {}, { saveHistory: true, evaluate: false })}
+              />
+            </div>
+
+            <div className="field-group">
+              <label className="field-label" htmlFor="insp-ray-turn">
+                {t(lang, 'ray.turnSpeed')} ({rayCfg.turnSpeed.toFixed(2)})
+              </label>
+              <input
+                id="insp-ray-turn"
+                type="range"
+                min={0.03}
+                max={0.2}
+                step={0.01}
+                value={rayCfg.turnSpeed}
+                style={{ accentColor: 'var(--accent)' }}
+                onChange={e => {
+                  const turnSpeed = Number(e.target.value);
+                  actions.mutateCircuit(() => {
+                    comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, turnSpeed });
+                  }, { saveHistory: false, evaluate: false });
+                }}
+                onPointerUp={() => actions.mutateCircuit(() => {}, { saveHistory: true, evaluate: false })}
+              />
+            </div>
+
+            <div className="insp-ray-toggles">
+              <label>
+                <input
+                  id="insp-ray-hud"
+                  type="checkbox"
+                  checked={rayCfg.showHud}
+                  style={{ accentColor: 'var(--accent)' }}
+                  onChange={e => {
+                    const showHud = e.target.checked;
+                    actions.mutateCircuit(() => {
+                      comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, showHud });
+                    }, { saveHistory: true, evaluate: true });
+                  }}
+                />
+                <span>{t(lang, 'ray.showHud')}</span>
+              </label>
+              <label>
+                <input
+                  id="insp-ray-entities"
+                  type="checkbox"
+                  checked={rayCfg.showEntities}
+                  style={{ accentColor: 'var(--accent)' }}
+                  onChange={e => {
+                    const showEntities = e.target.checked;
+                    actions.mutateCircuit(() => {
+                      comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, showEntities });
+                    }, { saveHistory: true, evaluate: true });
+                  }}
+                />
+                <span>{t(lang, 'ray.showEntities')}</span>
+              </label>
+              <label>
+                <input
+                  id="insp-ray-tex"
+                  type="checkbox"
+                  checked={rayCfg.texturedWalls}
+                  style={{ accentColor: 'var(--accent)' }}
+                  onChange={e => {
+                    const texturedWalls = e.target.checked;
+                    actions.mutateCircuit(() => {
+                      comp.rayConfig = normalizeRayConfig({ ...comp.rayConfig, texturedWalls });
+                    }, { saveHistory: true, evaluate: true });
+                  }}
+                />
+                <span>{t(lang, 'ray.texturedWalls')}</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {(comp.type === 'BITS_TO_BUS' || comp.type === 'BUS_TO_BITS') && (() => {
+          const nPins = Math.max(2, Math.min(64, comp.bits || 8));
+          const setNPins = (nextN: number) => {
+            const clamped = Math.max(2, Math.min(64, Math.round(nextN || 8)));
+            actions.mutateCircuit(() => {
+              comp.bits = clamped;
+              syncComponentPins(comp, state.customICs);
+            }, { saveHistory: true, evaluate: true, updatePinsForCompId: comp.id });
+          };
+          return (
+            <div id="insp-bus-packer-card" className="insp-id-card">
+              <div className="insp-id-row">
+                <strong style={{ color: 'var(--accent)', fontSize: 11.5 }}>
+                  {comp.type === 'BITS_TO_BUS' ? t(lang, 'insp.pinsCountLabel') : t(lang, 'insp.busToPinsLabel')}
+                </strong>
+                <span className="mono" style={{ fontWeight: 800, color: 'var(--accent)' }}>
+                  {nPins}p ↔ {nPins}b
+                </span>
+              </div>
+
+              <div className="insp-npin-stepper">
+                <button
+                  id="insp-npins-dec"
+                  type="button"
+                  className="btn btn-icon"
+                  aria-label="−"
+                  disabled={nPins <= 2}
+                  onClick={() => setNPins(nPins - 1)}
+                >
+                  −
+                </button>
+                <input
+                  id="insp-npins-input"
+                  type="number"
+                  min={2}
+                  max={64}
+                  className="input-control mono"
+                  style={{ textAlign: 'center', fontWeight: 800 }}
+                  value={nPins}
+                  onChange={e => setNPins(parseInt(e.target.value, 10) || nPins)}
+                />
+                <button
+                  id="insp-npins-inc"
+                  type="button"
+                  className="btn btn-icon"
+                  aria-label="+"
+                  disabled={nPins >= 64}
+                  onClick={() => setNPins(nPins + 1)}
+                >
+                  +
+                </button>
+              </div>
+
+              <input
+                id="insp-npins-range"
+                type="range"
+                min={2}
+                max={64}
+                step={1}
+                value={nPins}
+                style={{ accentColor: 'var(--accent)' }}
+                onChange={e => setNPins(Number(e.target.value))}
+              />
+
+              <div className="insp-bit-chips">
+                {[2, 3, 4, 5, 6, 8, 12, 16, 24, 32, 64].map(w => (
+                  <button
+                    key={w}
+                    type="button"
+                    className={`insp-bit-chip mono${nPins === w ? ' active' : ''}`}
+                    onClick={() => setNPins(w)}
+                  >
+                    {w}
+                  </button>
+                ))}
+              </div>
+
+              <div className="tool-grid two">
+                <button
+                  id="insp-order-lsb"
+                  type="button"
+                  className={`btn${!comp.msbFirst ? ' btn-active' : ''}`}
+                  onClick={() =>
+                    actions.mutateCircuit(() => {
+                      comp.msbFirst = false;
+                      syncComponentPins(comp, state.customICs);
+                    }, { saveHistory: true, evaluate: true, updatePinsForCompId: comp.id })
+                  }
+                >
+                  {t(lang, 'insp.bitOrderLsb')}
+                </button>
+                <button
+                  id="insp-order-msb"
+                  type="button"
+                  className={`btn${comp.msbFirst ? ' btn-active' : ''}`}
+                  onClick={() =>
+                    actions.mutateCircuit(() => {
+                      comp.msbFirst = true;
+                      syncComponentPins(comp, state.customICs);
+                    }, { saveHistory: true, evaluate: true, updatePinsForCompId: comp.id })
+                  }
+                >
+                  {t(lang, 'insp.bitOrderMsb')}
+                </button>
+              </div>
+
+              {comp.type === 'BITS_TO_BUS' && (
+                <button
+                  id="insp-wire-switches"
+                  type="button"
+                  className="btn btn-accent"
+                  onClick={() => actions.wireSwitchesToBusPacker(comp.id)}
+                >
+                  {t(lang, 'insp.wireSwitchesBtn')} ({nPins})
+                </button>
+              )}
+            </div>
+          );
+        })()}
+
+        {comp.type === 'DIP_MATRIX_4X4' && (
+          <div id="insp-keypad-card" className="insp-id-card">
+            <div className="insp-id-row">
+              <strong style={{ color: 'var(--accent)', fontSize: 11.5 }}>
+                {lang === 'en' ? '4×4 Keypad Tap Pad' : 'Teclado 4×4 Táctil'}
+              </strong>
+              <span className="mono" style={{ fontSize: 11 }}>
+                KEY=0x{(Number(comp.internalState.keypadVal || 0) & 15).toString(16).toUpperCase()}
+              </span>
+            </div>
+            <div className="insp-keypad-grid">
+              {Array.from({ length: 16 }, (_, k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`btn mono insp-key-btn${
+                    Number(comp.internalState.keypadVal || 0) === k && comp.internalState.keypadDown ? ' btn-accent' : ''
+                  }`}
+                  onPointerDown={() =>
+                    actions.mutateCircuit(() => {
+                      comp.internalState.keypadVal = k;
+                      comp.internalState.keypadDown = 1;
+                    }, { saveHistory: false, evaluate: true })
+                  }
+                  onPointerUp={() =>
+                    actions.mutateCircuit(() => {
+                      comp.internalState.keypadDown = 0;
+                    }, { saveHistory: false, evaluate: true })
+                  }
+                  onPointerLeave={() => {
+                    if (comp.internalState.keypadDown) {
+                      actions.mutateCircuit(() => {
+                        comp.internalState.keypadDown = 0;
+                      }, { saveHistory: false, evaluate: true });
+                    }
+                  }}
+                >
+                  {k.toString(16).toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {meta?.scalableBits && comp.type !== 'BITS_TO_BUS' && comp.type !== 'BUS_TO_BITS' && (
           <div className="field-group">
-            <label className="field-label" htmlFor="insp-bits">Ancho de Bits (Bus 1–64b)</label>
+            <label className="field-label" htmlFor="insp-bits">{lang === 'en' ? 'Bit Width (Bus 1–64b)' : 'Ancho de Bits (Bus 1–64b)'}</label>
             <div className="insp-bit-chips">
               {bitOpts.map(w => (
                 <button
@@ -462,21 +1055,33 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
           </div>
         )}
 
-        {(comp.type === 'MOD_COUNTER_N' || comp.type === 'WATCHDOG_N') && (
+        {(comp.type === 'MOD_COUNTER_N' || comp.type === 'WATCHDOG_N' || comp.type === 'PULSE_BURST' || comp.type === 'ONE_SHOT_MONO') && (
           <div className="field-group">
             <label className="field-label" htmlFor="insp-modbase">
-              {comp.type === 'WATCHDOG_N' ? 'Límite Watchdog (si pin LIM=0)' : 'Módulo Base (si pin M=0)'}
+              {comp.type === 'WATCHDOG_N'
+                ? 'Límite Watchdog (si pin LIM=0)'
+                : comp.type === 'PULSE_BURST'
+                ? lang === 'en'
+                  ? 'Burst Pulse Count (1–32)'
+                  : 'Pulsos de Ráfaga (1–32)'
+                : comp.type === 'ONE_SHOT_MONO'
+                ? lang === 'en'
+                  ? 'Monostable Duration (ticks)'
+                  : 'Duración Monoestable (ciclos)'
+                : 'Módulo Base (si pin M=0)'}
             </label>
             <input
               id="insp-modbase"
               type="number"
-              min={2}
-              max={65535}
+              min={comp.type === 'PULSE_BURST' || comp.type === 'ONE_SHOT_MONO' ? 1 : 2}
+              max={comp.type === 'PULSE_BURST' ? 32 : 65535}
               className="input-control mono"
               value={modBaseDraft}
               onChange={e => setModBaseDraft(e.target.value)}
               onBlur={() => {
-                const m = Math.max(2, Math.min(65535, parseInt(modBaseDraft, 10) || 10));
+                const minV = comp.type === 'PULSE_BURST' || comp.type === 'ONE_SHOT_MONO' ? 1 : 2;
+                const maxV = comp.type === 'PULSE_BURST' ? 32 : 65535;
+                const m = Math.max(minV, Math.min(maxV, parseInt(modBaseDraft, 10) || (comp.type === 'PULSE_BURST' ? 4 : 10)));
                 setModBaseDraft(String(m));
                 actions.mutateCircuit(() => {
                   comp.modBase = m;
@@ -606,7 +1211,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
 
         {['CONST_N', 'DIP_SWITCH', 'HEX_KEY_N', 'NUM_STEPPER', 'SLIDER_ADC'].includes(comp.type) && (
           <div className="field-group">
-            <label className="field-label" htmlFor="insp-bus-val">Valor ({b}b Hex o Decimal)</label>
+            <label className="field-label" htmlFor="insp-bus-val">{lang === 'en' ? 'Value' : 'Valor'} ({b}b Hex / Dec)</label>
             <input
               id="insp-bus-val"
               type="text"
@@ -720,7 +1325,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
                 }, { saveHistory: true, evaluate: true });
               }}
             />
-            <span>Modo con Signo (Complemento a 2)</span>
+            <span>{lang === 'en' ? 'Signed Mode (Two’s Complement)' : 'Modo con Signo (Complemento a 2)'}</span>
           </label>
         )}
 
@@ -750,7 +1355,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
 
         {COLOR_CAPABLE_TYPES.has(comp.type) && (
           <div className="field-group">
-            <label className="field-label">Color del Indicador</label>
+            <label className="field-label">{lang === 'en' ? 'Indicator Color' : 'Color del Indicador'}</label>
             <div className="color-swatches">
               {Object.entries(LED_PALETTE).map(([k, v]) => (
                 <button
@@ -773,7 +1378,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
         {comp.type === 'CLOCK' && (
           <div className="field-group">
             <label className="field-label" htmlFor="insp-hz">
-              Frecuencia Propia ({(comp.freqHz !== null ? comp.freqHz : state.globalClockHz).toFixed(1)} Hz)
+              {lang === 'en' ? 'Own Frequency' : 'Frecuencia Propia'} ({(comp.freqHz !== null ? comp.freqHz : state.globalClockHz).toFixed(1)} Hz)
             </label>
             <input
               id="insp-hz"
@@ -830,7 +1435,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
                 }, { saveHistory: true, evaluate: false });
               }}
             />
-            <span>Mostrar en Osciloscopio</span>
+            <span>{lang === 'en' ? 'Show in Oscilloscope' : 'Mostrar en Osciloscopio'}</span>
           </label>
         )}
 
@@ -903,7 +1508,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
 
         {(comp.type === 'RAM_N' || comp.type === 'ROM_N' || comp.type === 'DUAL_RAM_N') && (
           <div className="field-group">
-            <label className="field-label" htmlFor="insp-addrbits">Capacidad de Direcciones (AddrBits)</label>
+            <label className="field-label" htmlFor="insp-addrbits">{lang === 'en' ? 'Address Capacity (AddrBits)' : 'Capacidad de Direcciones (AddrBits)'}</label>
             <select
               id="insp-addrbits"
               className="select-control mono"
@@ -929,7 +1534,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
               style={{ marginTop: 4 }}
               onClick={() => actions.openMemoryEditor(comp.id)}
             >
-              Editar Memoria Hex ({1 << ab}×{b}b)
+              {lang === 'en' ? `Open Visual Memory Studio (${1 << ab}×${b}b)` : `Editar Memoria / Estudio Visual (${1 << ab}×${b}b)`}
             </button>
           </div>
         )}
@@ -1035,13 +1640,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
 
         {comp.pins.length > 0 && (
           <details className="insp-details" open>
-            <summary>Pines en Vivo ({comp.pins.length})</summary>
+            <summary>{lang === 'en' ? 'Live Pins' : 'Pines en Vivo'} ({comp.pins.length})</summary>
             <div className="insp-pins-list">
               {comp.pins.map(p => {
                 const pw = p.width || 1;
                 const valTxt = formatSignalHex(comp.pinValues[p.id] ?? 0, pw);
+                const tip = doc.pinTips[p.id];
                 return (
-                  <div key={p.id} className="insp-pin-row">
+                  <div key={p.id} className="insp-pin-row" title={tip}>
                     <span className="mono">
                       {p.dir === 'in' ? '→' : '←'} <strong>{p.label || p.id}</strong>
                     </span>
@@ -1070,7 +1676,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
           <div className="insp-id-card">
             <div className="insp-id-row">
               <span style={{ fontWeight: 700, color: comp.groupColor || '#00f5d4' }}>
-                ⊞ Grupo ({state.components.filter(x => x.groupId === comp.groupId).length} elementos)
+                ⊞ {lang === 'en' ? 'Group' : 'Grupo'} ({state.components.filter(x => x.groupId === comp.groupId).length})
               </span>
             </div>
             <input
@@ -1117,10 +1723,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
                 className="btn"
                 onClick={() => comp.groupId && actions.selectWholeGroup(comp.groupId)}
               >
-                Seleccionar Grupo
+                {lang === 'en' ? 'Select Group' : 'Seleccionar Grupo'}
               </button>
               <button id="insp-group-remove" type="button" className="btn" onClick={actions.ungroupSelection}>
-                Sacar del Grupo
+                {lang === 'en' ? 'Ungroup' : 'Sacar del Grupo'}
               </button>
             </div>
           </div>
@@ -1128,33 +1734,30 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
 
         {comp.type !== 'LABEL' ? (
           <div className="field-group">
-            <label className="field-label">Orientación y Acciones</label>
+            <label className="field-label">{lang === 'en' ? 'Orientation & Actions' : 'Orientación y Acciones'}</label>
             <div className="tool-grid two">
-              <button id="insp-rot" type="button" className="btn" onClick={() => actions.rotateSelection(1)}>⟳ Rotar (R)</button>
-              <button id="insp-flip" type="button" className="btn" onClick={actions.flipSelection}>⇋ Voltear (H)</button>
+              <button id="insp-rot" type="button" className="btn" onClick={() => actions.rotateSelection(1)}>⟳ {lang === 'en' ? 'Rotate (R)' : 'Rotar (R)'}</button>
+              <button id="insp-flip" type="button" className="btn" onClick={actions.flipSelection}>⇋ {lang === 'en' ? 'Flip (H)' : 'Voltear (H)'}</button>
               <button id="insp-reset-chip" type="button" className="btn" onClick={() => actions.resetChipState(comp.id)}>↺ Reset</button>
               <button id="insp-zoom-chip" type="button" className="btn" onClick={actions.zoomSelection}>🔍 Zoom</button>
             </div>
             <div className="tool-grid two">
               <button id="insp-copy-ls" type="button" className="btn" onClick={() => actions.exportChipSnippet(comp.id)}>📋 Snippet LS</button>
-              <button id="insp-dup" type="button" className="btn" onClick={actions.duplicateSelection}>Duplicar</button>
+              <button id="insp-dup" type="button" className="btn" onClick={actions.duplicateSelection}>{lang === 'en' ? 'Duplicate' : 'Duplicar'}</button>
             </div>
           </div>
         ) : (
           <button id="insp-dup" type="button" className="btn" onClick={actions.duplicateSelection}>
-            Duplicar (Ctrl+D)
+            {lang === 'en' ? 'Duplicate (Ctrl+D)' : 'Duplicar (Ctrl+D)'}
           </button>
         )}
 
         <button id="insp-del" type="button" className="btn btn-danger" onClick={actions.deleteSelection}>
-          Eliminar (Supr)
+          {lang === 'en' ? 'Delete (Del)' : 'Eliminar (Supr)'}
         </button>
       </>
     );
   };
-
-  // Ensure createComponent unused warning does not occur if kept imported; actually remove unused import if unneeded
-  void createComponent;
 
   return (
     <aside id="sidebar-right" className="sidebar-right">
@@ -1164,7 +1767,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({ state, actions }
           id="btn-close-inspector"
           type="button"
           className="btn btn-icon"
-          aria-label="Cerrar inspector"
+          aria-label={t(lang, 'insp.close')}
           style={{ width: 24, height: 24 }}
           onClick={actions.clearSelection}
         >

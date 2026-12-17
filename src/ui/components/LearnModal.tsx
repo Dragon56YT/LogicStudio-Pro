@@ -1,6 +1,8 @@
-import React from 'react';
-import { LEARNING_LESSONS } from '../../engine/lessons';
+import React, { useMemo, useState } from 'react';
+import { LEARNING_LESSONS, LessonTrack, getLocalizedLesson } from '../../engine/lessons';
+import { t, translateLessonLevel } from '../i18n';
 import { StudioActions, StudioUIState } from '../studioTypes';
+import { LearnVisualAid } from './LearnVisualAid';
 import { ModalShell } from './ModalShell';
 
 interface LearnModalProps {
@@ -8,22 +10,41 @@ interface LearnModalProps {
   actions: StudioActions;
 }
 
+type TrackFilter = 'ALL' | LessonTrack;
+
 export const LearnModal: React.FC<LearnModalProps> = ({ state, actions }) => {
   const open = state.activeModal === 'learn-modal';
+  const lang = state.language;
+  const [trackFilter, setTrackFilter] = useState<TrackFilter>('ALL');
+
   const doneCount = LEARNING_LESSONS.filter(l => state.learnDone[l.id]).length;
+  const filteredLessons = useMemo(
+    () => (trackFilter === 'ALL' ? LEARNING_LESSONS : LEARNING_LESSONS.filter(l => l.track === trackFilter)),
+    [trackFilter]
+  );
+
   const activeIdx = Math.max(0, LEARNING_LESSONS.findIndex(l => l.id === state.learnActiveId));
-  const lesson = LEARNING_LESSONS[activeIdx] || LEARNING_LESSONS[0];
-  const nextLesson = activeIdx + 1 < LEARNING_LESSONS.length ? LEARNING_LESSONS[activeIdx + 1] : null;
+  const rawLesson = LEARNING_LESSONS[activeIdx] || LEARNING_LESSONS[0];
+  const lesson = getLocalizedLesson(rawLesson, lang);
+  const nextRaw = activeIdx + 1 < LEARNING_LESSONS.length ? LEARNING_LESSONS[activeIdx + 1] : null;
+
+  const trackTabs: Array<{ id: TrackFilter; label: string }> = [
+    { id: 'ALL', label: t(lang, 'learn.trackAll') },
+    { id: 'fundamentos', label: t(lang, 'learn.trackFund') },
+    { id: 'combinacional', label: t(lang, 'learn.trackComb') },
+    { id: 'secuencial', label: t(lang, 'learn.trackSeq') },
+    { id: 'sistemas', label: t(lang, 'learn.trackSys') }
+  ];
 
   return (
     <ModalShell
       id="learn-modal"
       open={open}
       onClose={actions.closeModal}
-      title={<span>🎓 Academia LogicStudio — Aprende desde 0</span>}
-      closeLabel="Cerrar aprendizaje"
+      title={<span>{t(lang, 'learn.title')}</span>}
+      closeLabel={t(lang, 'common.close')}
       wide
-      maxWidth={820}
+      maxWidth={880}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: '11.5px', color: 'var(--text-secondary)' }}>
         <span id="learn-progress-text" className="mono" style={{ fontWeight: 800, color: 'var(--accent)' }}>
@@ -42,24 +63,48 @@ export const LearnModal: React.FC<LearnModalProps> = ({ state, actions }) => {
         </div>
       </div>
 
+      <div id="learn-tracks" className="learn-track-bar" role="tablist">
+        {trackTabs.map(tab => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={trackFilter === tab.id}
+            className={`learn-track-pill${trackFilter === tab.id ? ' active' : ''}`}
+            onClick={() => {
+              setTrackFilter(tab.id);
+              const matching = tab.id === 'ALL' ? LEARNING_LESSONS : LEARNING_LESSONS.filter(l => l.track === tab.id);
+              if (matching.length > 0 && !matching.some(l => l.id === rawLesson.id)) {
+                actions.selectLesson(matching[0].id);
+              }
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
       <div className="learn-layout">
         <div id="learn-list" className="learn-sidebar">
-          {LEARNING_LESSONS.map(l => {
-            const isDone = Boolean(state.learnDone[l.id]);
-            const isActive = lesson.id === l.id;
+          {filteredLessons.map(raw => {
+            const loc = getLocalizedLesson(raw, lang);
+            const isDone = Boolean(state.learnDone[raw.id]);
+            const isActive = rawLesson.id === raw.id;
             return (
               <button
-                key={l.id}
+                key={raw.id}
                 type="button"
                 className={`learn-step-btn${isDone ? ' done' : ''}${isActive ? ' active' : ''}`}
-                onClick={() => actions.selectLesson(l.id)}
+                onClick={() => actions.selectLesson(raw.id)}
               >
-                <span className="learn-step-num">{isDone ? '✓' : l.num}</span>
+                <span className="learn-step-num">{isDone ? '✓' : raw.num}</span>
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
                   <strong style={{ fontSize: '11.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {l.title}
+                    {loc.title}
                   </strong>
-                  <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>{l.level}</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                    {translateLessonLevel(raw.level, lang)}
+                  </span>
                 </span>
               </button>
             );
@@ -69,11 +114,14 @@ export const LearnModal: React.FC<LearnModalProps> = ({ state, actions }) => {
         <div id="learn-detail" className="learn-content">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <strong style={{ fontSize: '14.5px', color: 'var(--text-primary)' }}>
-              Lección {lesson.num}: {lesson.title}
+              {lang === 'en' ? `Lesson ${lesson.num}` : `Lección ${lesson.num}`}: {lesson.title}
             </strong>
-            <span className="beta-badge">{lesson.level}</span>
+            <span className="beta-badge">{translateLessonLevel(lesson.level, lang)}</span>
           </div>
-          <p style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{lesson.summary}</p>
+          <p style={{ fontSize: 12, color: 'var(--text-secondary)', margin: 0 }}>{lesson.summary}</p>
+
+          <LearnVisualAid lesson={rawLesson} lang={lang} />
+
           <div className="learn-theory">
             {lesson.theory.map((p, idx) => (
               <p key={idx} style={{ margin: '0 0 6px 0' }}>
@@ -82,10 +130,10 @@ export const LearnModal: React.FC<LearnModalProps> = ({ state, actions }) => {
             ))}
           </div>
           <div className="learn-goal-box">
-            <strong>🎯 Objetivo práctico:</strong> {lesson.goalText}
+            <strong>{lang === 'en' ? '🎯 Practical Goal:' : '🎯 Objetivo práctico:'}</strong> {lesson.goalText}
           </div>
           <div className="learn-tip-box">
-            💡 <strong>Pista:</strong> {lesson.tip}
+            💡 <strong>{lang === 'en' ? 'Hint:' : 'Pista:'}</strong> {lesson.tip}
           </div>
 
           {state.learnResult && (
@@ -97,22 +145,22 @@ export const LearnModal: React.FC<LearnModalProps> = ({ state, actions }) => {
 
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'auto' }}>
             <button id="learn-load-starter" type="button" className="btn" onClick={actions.loadActiveLessonStarter}>
-              📂 Cargar Plantilla
+              {t(lang, 'learn.loadStarter')}
             </button>
             <button id="learn-check-btn" type="button" className="btn btn-accent" onClick={actions.checkActiveLesson}>
-              ✓ Comprobar Lección
+              {t(lang, 'learn.check')}
             </button>
             <button id="learn-go-canvas" type="button" className="btn" onClick={actions.closeModal}>
-              Ir al Lienzo
+              {t(lang, 'learn.toCanvas')}
             </button>
-            {nextLesson && (
+            {nextRaw && (
               <button
                 id="learn-next-btn"
                 type="button"
                 className="btn"
-                onClick={() => actions.selectLesson(nextLesson.id)}
+                onClick={() => actions.selectLesson(nextRaw.id)}
               >
-                Siguiente ({nextLesson.num}) →
+                {lang === 'en' ? `Next (${nextRaw.num}) →` : `Siguiente (${nextRaw.num}) →`}
               </button>
             )}
           </div>

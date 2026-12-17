@@ -44,6 +44,8 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'NUM_STEPPER', cat: 'Entradas y Control', badge: '±NUM', name: 'Selector Numérico ± N-Bit', w: 118, h: 52, scalableBits: true, defaultBits: 8 },
   { type: 'ROTARY_ENC', cat: 'Entradas y Control', badge: 'ENC', name: 'Encoder Rotatorio A/B', w: 94, h: 72 },
   { type: 'SLIDER_ADC', cat: 'Entradas y Control', badge: 'ADC', name: 'Potenciómetro ADC N-Bit', w: 122, h: 60, scalableBits: true, defaultBits: 8 },
+  { type: 'PULSE_BURST', cat: 'Entradas y Control', badge: 'BRST', name: 'Generador Ráfaga N-Pulsos', w: 114, h: 74 },
+  { type: 'DIP_MATRIX_4X4', cat: 'Entradas y Control', badge: '4×4', name: 'Teclado Matriz 4×4 Táctil', w: 128, h: 132 },
 
   // 2. Puertas Lógicas (1-64b)
   { type: 'BUFFER', cat: 'Puertas Lógicas (1-64b)', badge: 'BUF', name: 'Buffer (1-64b)', w: 74, h: 48, scalableBits: true, defaultBits: 1 },
@@ -56,13 +58,19 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'XNOR', cat: 'Puertas Lógicas (1-64b)', badge: 'XNOR', name: 'Puerta XNOR (1-64b)', w: 86, h: 56, variableInputs: true, scalableBits: true, defaultBits: 1 },
   { type: 'MAJ3', cat: 'Puertas Lógicas (1-64b)', badge: 'MAJ3', name: 'Puerta Mayoría 3 (1-64b)', w: 86, h: 64, scalableBits: true, defaultBits: 1 },
   { type: 'TRI_BUFFER', cat: 'Puertas Lógicas (1-64b)', badge: '3-ST', name: 'Tri-Estado (1-64b)', w: 78, h: 54, scalableBits: true, defaultBits: 1 },
+  { type: 'SCHMITT_TRIG', cat: 'Puertas Lógicas (1-64b)', badge: 'SCHM', name: 'Disparador Schmitt (1-64b)', w: 82, h: 52, scalableBits: true, defaultBits: 1 },
 
   // 3. Buses, Splitters y Túneles
+  { type: 'BITS_TO_BUS', cat: 'Buses, Splitters y Túneles', badge: 'N→BUS', name: 'Conversor Pines 1b → Bus N-Bit', w: 118, h: 150, scalableBits: true, defaultBits: 8 },
+  { type: 'BUS_TO_BITS', cat: 'Buses, Splitters y Túneles', badge: 'BUS→N', name: 'Desempaquetador Bus N-Bit → Pines 1b', w: 118, h: 150, scalableBits: true, defaultBits: 8 },
   { type: 'TUNNEL', cat: 'Buses, Splitters y Túneles', badge: 'TUN', name: 'Túnel Inalámbrico', w: 96, h: 38, scalableBits: true, defaultBits: 1 },
   { type: 'SPLITTER', cat: 'Buses, Splitters y Túneles', badge: 'SPLIT', name: 'Divisor de Bus (N→bits)', w: 118, h: 136, scalableBits: true, defaultBits: 8 },
   { type: 'MERGER', cat: 'Buses, Splitters y Túneles', badge: 'JOIN', name: 'Unificador de Bus (bits→N)', w: 118, h: 136, scalableBits: true, defaultBits: 8 },
   { type: 'BUS_SLICE', cat: 'Buses, Splitters y Túneles', badge: 'SLICE', name: 'Extractor Rango [HI:LO]', w: 102, h: 62, scalableBits: true, defaultBits: 16 },
   { type: 'BIT_EXTEND', cat: 'Buses, Splitters y Túneles', badge: 'EXT', name: 'Extensor de Bits (→64b)', w: 94, h: 56, scalableBits: true, defaultBits: 16 },
+  { type: 'BARREL_ROT_N', cat: 'Buses, Splitters y Túneles', badge: 'ROT-N', name: 'Rotador Circular ROL/ROR (4-64b)', w: 114, h: 86, scalableBits: true, defaultBits: 16 },
+  { type: 'NIBBLE_SWAP_N', cat: 'Buses, Splitters y Túneles', badge: 'SWAP', name: 'Permutador Endian / Bit-Rev', w: 116, h: 86, scalableBits: true, defaultBits: 16 },
+  { type: 'TRI_BUS_XCVR', cat: 'Buses, Splitters y Túneles', badge: 'XCVR', name: 'Transceptor de Bus Bidireccional', w: 120, h: 100, scalableBits: true, defaultBits: 8 },
   { type: 'CROSSBAR_2X2', cat: 'Buses, Splitters y Túneles', badge: 'XBAR', name: 'Matriz Conmutadora 2×2', w: 106, h: 80, scalableBits: true, defaultBits: 8 },
   { type: 'PRIORITY_ARB', cat: 'Buses, Splitters y Túneles', badge: 'ARB4', name: 'Árbitro Prioridad 4-Vías', w: 110, h: 98 },
   { type: 'BUS_PACK4', cat: 'Buses, Splitters y Túneles', badge: 'PACK', name: 'Empaquetador Bus 4→1', w: 104, h: 92, scalableBits: true, defaultBits: 8 },
@@ -91,6 +99,10 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'SAT_ADDER_N', cat: 'Aritmética y ALU (1-64b)', badge: 'SAT+', name: 'Sumador Saturado N-Bit', w: 108, h: 78, scalableBits: true, defaultBits: 8 },
   { type: 'SQRT_N', cat: 'Aritmética y ALU (1-64b)', badge: '√N', name: 'Raíz Cuadrada Entera √N', w: 102, h: 72, scalableBits: true, defaultBits: 16 },
   { type: 'COMP_WIN_N', cat: 'Aritmética y ALU (1-64b)', badge: 'WIN', name: 'Comparador Ventana [LO..HI]', w: 112, h: 86, scalableBits: true, defaultBits: 8 },
+  { type: 'CLAMP_N', cat: 'Aritmética y ALU (1-64b)', badge: 'CLMP', name: 'Limitador / Saturador Rango', w: 112, h: 84, scalableBits: true, defaultBits: 8 },
+  { type: 'ADDER_BCD', cat: 'Aritmética y ALU (1-64b)', badge: 'BCD+', name: 'Sumador Decimal BCD (+6)', w: 110, h: 90 },
+  { type: 'FIXED_MUL_Q8', cat: 'Aritmética y ALU (1-64b)', badge: 'Q8.8', name: 'Multiplicador Fracc. Q8.8', w: 116, h: 86 },
+  { type: 'ONE_HOT_DET_N', cat: 'Aritmética y ALU (1-64b)', badge: '1HOT', name: 'Detector One-Hot e Índice', w: 114, h: 92, scalableBits: true, defaultBits: 8 },
 
   // 5. MUX, DEMUX y Códigos
   { type: 'MUX_2', cat: 'MUX, DEMUX y Códigos', badge: 'MUX2', name: 'MUX 2:1 (1-64b)', w: 88, h: 82, scalableBits: true, defaultBits: 1 },
@@ -113,6 +125,8 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'ENC_32TO5', cat: 'MUX, DEMUX y Códigos', badge: 'EN32', name: 'Codificador 32→5', w: 118, h: 460 },
   { type: 'BCD_7SEG', cat: 'MUX, DEMUX y Códigos', badge: 'BCD7', name: 'Decod. BCD 7Seg', w: 106, h: 136 },
   { type: 'BIN2BCD_N', cat: 'MUX, DEMUX y Códigos', badge: 'B>BCD', name: 'Binario → 4×BCD', w: 112, h: 98, scalableBits: true, defaultBits: 16 },
+  { type: 'BCD2BIN_N', cat: 'MUX, DEMUX y Códigos', badge: 'BCD>B', name: '4×BCD → Binario', w: 116, h: 102, scalableBits: true, defaultBits: 16 },
+  { type: 'THERM_ENC_N', cat: 'MUX, DEMUX y Códigos', badge: 'THERM', name: 'Codificador Termómetro (4-32b)', w: 112, h: 72, scalableBits: true, defaultBits: 8 },
   { type: 'PARITY_4', cat: 'MUX, DEMUX y Códigos', badge: 'PAR4', name: 'Paridad 4-Bit', w: 100, h: 104 },
   { type: 'PARITY_N', cat: 'MUX, DEMUX y Códigos', badge: 'PAR-N', name: 'Paridad Bus (4-64b)', w: 104, h: 66, scalableBits: true, defaultBits: 16 },
   { type: 'BIN2GRAY_4', cat: 'MUX, DEMUX y Códigos', badge: 'B>G', name: 'Binario → Gray 4b', w: 100, h: 118 },
@@ -121,6 +135,12 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'GRAY2BIN_N', cat: 'MUX, DEMUX y Códigos', badge: 'GB-N', name: 'Gray → Bin Bus (4-64b)', w: 104, h: 64, scalableBits: true, defaultBits: 16 },
   { type: 'CRC8_GEN', cat: 'MUX, DEMUX y Códigos', badge: 'CRC8', name: 'Generador CRC-8 Serie', w: 112, h: 92 },
   { type: 'CRC16_GEN', cat: 'MUX, DEMUX y Códigos', badge: 'CRC16', name: 'Generador CRC-16 CCITT', w: 114, h: 88 },
+  { type: 'HAMMING74_ENC', cat: 'MUX, DEMUX y Códigos', badge: 'HAM-E', name: 'Codificador ECC Hamming(7,4)', w: 118, h: 78 },
+  { type: 'HAMMING74_DEC', cat: 'MUX, DEMUX y Códigos', badge: 'HAM-D', name: 'Decodificador ECC Hamming(7,4)', w: 122, h: 86 },
+  { type: 'MANCHESTER_ENC', cat: 'MUX, DEMUX y Códigos', badge: 'MAN-E', name: 'Codificador Manchester IEEE', w: 112, h: 74 },
+  { type: 'MANCHESTER_DEC', cat: 'MUX, DEMUX y Códigos', badge: 'MAN-D', name: 'Decodificador Manchester IEEE', w: 114, h: 80 },
+  { type: 'ASCII_HEX_ENC', cat: 'MUX, DEMUX y Códigos', badge: 'H>ASC', name: 'Conversor Hex (4b) → ASCII (8b)', w: 112, h: 66 },
+  { type: 'ASCII_HEX_DEC', cat: 'MUX, DEMUX y Códigos', badge: 'ASC>H', name: 'Conversor ASCII (8b) → Hex (4b)', w: 114, h: 74 },
 
   // 6. Secuenciales y Registros
   { type: 'SR_LATCH', cat: 'Secuenciales y Registros', badge: 'SR', name: 'Latch SR', w: 86, h: 68 },
@@ -140,6 +160,8 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'COUNTER_BCD', cat: 'Secuenciales y Registros', badge: 'BCD', name: 'Contador BCD (0-9)', w: 108, h: 120 },
   { type: 'SHIFT_REG_4', cat: 'Secuenciales y Registros', badge: 'SHR', name: 'Reg. Desplazamiento 4b', w: 106, h: 118 },
   { type: 'SHIFT_REG_N', cat: 'Secuenciales y Registros', badge: 'SHR-N', name: 'Reg. Desplaz. Bus N-Bit', w: 112, h: 92, scalableBits: true, defaultBits: 16 },
+  { type: 'PISO_N', cat: 'Secuenciales y Registros', badge: 'P>S', name: 'Serializador PISO (N→1b)', w: 118, h: 108, scalableBits: true, defaultBits: 8 },
+  { type: 'SIPO_N', cat: 'Secuenciales y Registros', badge: 'S>P', name: 'Deserializador SIPO (1→Nb)', w: 118, h: 102, scalableBits: true, defaultBits: 8 },
   { type: 'FREQ_DIV', cat: 'Secuenciales y Registros', badge: 'DIV', name: 'Divisor de frecuencia', w: 100, h: 104 },
   { type: 'TIMER_N', cat: 'Secuenciales y Registros', badge: 'TMR', name: 'Temporizador / PWM N-Bit', w: 112, h: 86, scalableBits: true, defaultBits: 16 },
   { type: 'LFSR_4', cat: 'Secuenciales y Registros', badge: 'LFSR', name: 'Aleatorio LFSR 4b', w: 106, h: 114 },
@@ -150,6 +172,9 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'WATCHDOG_N', cat: 'Secuenciales y Registros', badge: 'WDT', name: 'Temporizador Watchdog Hardware', w: 118, h: 92, scalableBits: true, defaultBits: 8 },
   { type: 'DEBOUNCER', cat: 'Secuenciales y Registros', badge: 'DEB', name: 'Filtro Antirrebote 4-Ciclos', w: 98, h: 64 },
   { type: 'STOPWATCH_N', cat: 'Secuenciales y Registros', badge: 'CRON', name: 'Cronómetro Digital N-Bit', w: 118, h: 88, scalableBits: true, defaultBits: 16 },
+  { type: 'SHIFT_BIDIR_N', cat: 'Secuenciales y Registros', badge: 'SH<>N', name: 'Reg. Desplaz. Bidireccional N-Bit', w: 126, h: 128, scalableBits: true, defaultBits: 8 },
+  { type: 'ONE_SHOT_MONO', cat: 'Secuenciales y Registros', badge: 'MONO', name: 'Monoestable Programable N-Ciclos', w: 118, h: 94, scalableBits: true, defaultBits: 8 },
+  { type: 'FREQ_METER_N', cat: 'Secuenciales y Registros', badge: 'HZ-M', name: 'Frecuencímetro Digital Ventana', w: 122, h: 96, scalableBits: true, defaultBits: 16 },
 
   // 7. Memorias y CPU Cores
   { type: 'STACK_LIFO', cat: 'Memorias y CPU Cores', badge: 'STK', name: 'Pila Hardware LIFO (64b)', w: 116, h: 108, scalableBits: true, defaultBits: 16 },
@@ -161,7 +186,7 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'DUAL_RAM_N', cat: 'Memorias y CPU Cores', badge: 'DRAM', name: 'RAM Doble Puerto (64b)', w: 138, h: 132, scalableBits: true, defaultBits: 16 },
   { type: 'FSM', cat: 'Memorias y CPU Cores', badge: 'FSM', name: 'Máquina de Estados', w: 170, h: 160 },
   { type: 'LUT_TRIG', cat: 'Memorias y CPU Cores', badge: 'TRIG', name: 'Tabla Seno/Cos (16b)', w: 110, h: 78 },
-  { type: 'RAYCAST_CORE', cat: 'Memorias y CPU Cores', badge: 'DOOM', name: 'Motor Raycaster 3D', w: 148, h: 176 },
+  { type: 'RAYCAST_CORE', cat: 'Memorias y CPU Cores', badge: 'RAY3D', name: 'Motor Raycaster 3D Abierto', w: 158, h: 218 },
   { type: 'ANIM32_GPU', cat: 'Memorias y CPU Cores', badge: 'GPU32', name: 'GPU Animación 32 Escenas', w: 196, h: 224 },
   { type: 'UART_TX', cat: 'Memorias y CPU Cores', badge: 'TX8N1', name: 'Transmisor UART 8N1', w: 122, h: 98 },
   { type: 'UART_RX', cat: 'Memorias y CPU Cores', badge: 'RX8N1', name: 'Receptor UART 8N1', w: 122, h: 98 },
@@ -176,7 +201,7 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'TRAFFIC_LIGHT', cat: 'Salidas, Pantallas y Audio', badge: 'SEM', name: 'Semáforo R/Ámbar/Verde', w: 68, h: 116 },
   { type: 'SEG7_MULTI', cat: 'Salidas, Pantallas y Audio', badge: '7SEG+', name: 'Display 7-Seg Multi', w: 116, h: 124, variableInputs: true },
   { type: 'LED_BAR_4', cat: 'Salidas, Pantallas y Audio', badge: 'BAR4', name: 'Barra 4 LEDs', w: 74, h: 88 },
-  { type: 'LED_BAR_8', cat: 'Salidas, Pantallas y Audio', badge: 'BAR-N', name: 'Barra LED Bus (8/16b)', w: 134, h: 52, scalableBits: true, defaultBits: 8 },
+  { type: 'LED_BAR_8', cat: 'Salidas, Pantallas y Audio', badge: 'BAR-N', name: 'Barra LED Bus (4-32b)', w: 134, h: 52, scalableBits: true, defaultBits: 8 },
   { type: 'LED_MATRIX_4X4', cat: 'Salidas, Pantallas y Audio', badge: 'MTX4', name: 'Matriz LED 4×4', w: 130, h: 132 },
   { type: 'LED_MATRIX_8X8', cat: 'Salidas, Pantallas y Audio', badge: 'MTX8', name: 'Matriz LED 8×8 (Bus)', w: 152, h: 156 },
   { type: 'LCD_TEXT', cat: 'Salidas, Pantallas y Audio', badge: 'LCD', name: 'Pantalla LCD 16×2 ASCII', w: 224, h: 136 },
@@ -185,6 +210,10 @@ export const COMPONENT_CATALOG: CatalogItem[] = [
   { type: 'VGA_SCREEN', cat: 'Salidas, Pantallas y Audio', badge: 'VGA', name: 'Pantalla VGA 64×48', w: 236, h: 196 },
   { type: 'BUZZER', cat: 'Salidas, Pantallas y Audio', badge: 'BUZ', name: 'Zumbador Audio', w: 64, h: 48 },
   { type: 'TONE_GEN', cat: 'Salidas, Pantallas y Audio', badge: 'SYNTH', name: 'Sintetizador Audio Hz', w: 108, h: 84 },
+  { type: 'SEG14_DISPLAY', cat: 'Salidas, Pantallas y Audio', badge: '14SEG', name: 'Display Alfanumérico 14-Seg', w: 106, h: 132 },
+  { type: 'NEOPIXEL_STRIP', cat: 'Salidas, Pantallas y Audio', badge: 'NEO8', name: 'Tira 8× NeoPixel RGB (24b)', w: 224, h: 74 },
+  { type: 'STEPPER_DRV', cat: 'Salidas, Pantallas y Audio', badge: 'STEP', name: 'Motor Paso a Paso 4-Fases', w: 116, h: 116 },
+  { type: 'OSCOPE_XY', cat: 'Salidas, Pantallas y Audio', badge: 'XY-SC', name: 'Osciloscopio Vectorial XY (64×64)', w: 152, h: 152 },
 
   // 9. Utilidades
   { type: 'LABEL', cat: 'Utilidades', badge: 'TXT', name: 'Etiqueta Texto', w: 120, h: 34 },
@@ -213,6 +242,41 @@ export function cloneCleanSubNetlist(netlist: SubNetlistState): SubNetlistState 
   return cloned;
 }
 
+export const DEFAULT_RAYCAST_CONFIG: import('./types').RaycastConfig = {
+  mode: 'fps',
+  fovDeg: 60,
+  moveSpeed: 0.14,
+  turnSpeed: 0.085,
+  palette: 'doom',
+  showHud: true,
+  showEntities: true,
+  texturedWalls: true
+};
+
+export function normalizeRayConfig(raw?: Partial<import('./types').RaycastConfig> | null): import('./types').RaycastConfig {
+  const mode =
+    raw?.mode === 'explorer' || raw?.mode === 'architectural' || raw?.mode === 'radar_depth' || raw?.mode === 'fps'
+      ? raw.mode
+      : DEFAULT_RAYCAST_CONFIG.mode;
+  const palette =
+    raw?.palette === 'cyber' || raw?.palette === 'blueprint' || raw?.palette === 'mono' || raw?.palette === 'doom'
+      ? raw.palette
+      : DEFAULT_RAYCAST_CONFIG.palette;
+  const fovDeg = typeof raw?.fovDeg === 'number' && Number.isFinite(raw.fovDeg) ? Math.max(45, Math.min(110, Math.round(raw.fovDeg))) : DEFAULT_RAYCAST_CONFIG.fovDeg;
+  const moveSpeed = typeof raw?.moveSpeed === 'number' && Number.isFinite(raw.moveSpeed) ? Math.max(0.05, Math.min(0.35, Number(raw.moveSpeed.toFixed(3)))) : DEFAULT_RAYCAST_CONFIG.moveSpeed;
+  const turnSpeed = typeof raw?.turnSpeed === 'number' && Number.isFinite(raw.turnSpeed) ? Math.max(0.03, Math.min(0.2, Number(raw.turnSpeed.toFixed(3)))) : DEFAULT_RAYCAST_CONFIG.turnSpeed;
+  return {
+    mode,
+    fovDeg,
+    moveSpeed,
+    turnSpeed,
+    palette,
+    showHud: raw?.showHud ?? (mode === 'fps'),
+    showEntities: raw?.showEntities ?? (mode === 'fps'),
+    texturedWalls: raw?.texturedWalls ?? (mode !== 'architectural')
+  };
+}
+
 export interface CreateComponentOptions {
   id?: string;
   label?: string;
@@ -226,7 +290,9 @@ export interface CreateComponentOptions {
   sliceHi?: number;
   sliceLo?: number;
   signedMode?: boolean;
+  msbFirst?: boolean;
   modBase?: number;
+  rayConfig?: import('./types').RaycastConfig;
   groupId?: string;
   groupName?: string;
   groupColor?: string;
@@ -264,7 +330,9 @@ export function createComponent(type: string, x: number, y: number, options: Cre
     sliceHi: options.sliceHi ?? Math.min(bits - 1, 7),
     sliceLo: options.sliceLo ?? 0,
     signedMode: options.signedMode || false,
-    modBase: options.modBase ?? (type === 'WATCHDOG_N' ? 16 : 10),
+    msbFirst: options.msbFirst || false,
+    modBase: options.modBase ?? (type === 'WATCHDOG_N' ? 16 : type === 'PULSE_BURST' ? 4 : 10),
+    rayConfig: type === 'RAYCAST_CORE' ? normalizeRayConfig(options.rayConfig) : undefined,
     groupId: options.groupId,
     groupName: options.groupName,
     groupColor: options.groupColor,
@@ -381,6 +449,42 @@ export function createComponent(type: string, x: number, y: number, options: Cre
     comp.internalState.animPx = 0;
     comp.internalState.animPy = 0;
     comp.internalState.animStep = 0;
+  }
+  if (type === 'PISO_N') {
+    comp.internalState.regBig = 0n;
+    comp.internalState.count = 0;
+  }
+  if (type === 'SIPO_N') {
+    comp.internalState.regBig = 0n;
+    comp.internalState.count = 0;
+    comp.internalState.q = 0;
+  }
+  if (type === 'NEOPIXEL_STRIP') {
+    comp.internalState.neoColors = new Array(8).fill(0);
+  }
+  if (type === 'OSCOPE_XY') {
+    comp.internalState.xyPts = [];
+  }
+  if (type === 'STEPPER_DRV') {
+    comp.internalState.stepPos = 0;
+  }
+  if (type === 'PULSE_BURST') {
+    comp.internalState.burstRem = 0;
+    comp.internalState.prevTrg = 0;
+  }
+  if (type === 'DIP_MATRIX_4X4') {
+    comp.internalState.keypadVal = 0;
+    comp.internalState.keypadDown = 0;
+  }
+  if (type === 'ONE_SHOT_MONO') {
+    comp.internalState.monoRem = 0;
+    comp.internalState.prevTrg = 0;
+  }
+  if (type === 'FREQ_METER_N') {
+    comp.internalState.freqCount = 0;
+    comp.internalState.freqLatch = 0;
+    comp.internalState.freqWinTicks = 0;
+    comp.internalState.prevSig = 0;
   }
 
   if (type === 'CUSTOM_IC') {
@@ -1058,6 +1162,41 @@ export function syncComponentPins(comp: LogicComponent, customICs: CustomICDef[]
       );
       break;
 
+    case 'BCD2BIN_N': {
+      const outW = Math.max(4, Math.min(16, b));
+      placeRows(
+        [
+          { id: 'd3', label: 'D3(4)', width: 4 },
+          { id: 'd2', label: 'D2(4)', width: 4 },
+          { id: 'd1', label: 'D1(4)', width: 4 },
+          { id: 'd0', label: 'D0(4)', width: 4 }
+        ],
+        [
+          { id: 'b', label: `BIN(${outW})`, width: outW },
+          { id: 'err', label: 'ERR', width: 1 }
+        ],
+        [],
+        102,
+        21
+      );
+      break;
+    }
+
+    case 'THERM_ENC_N': {
+      const outW = Math.max(4, Math.min(32, b));
+      placeRows(
+        [{ id: 'in0', label: 'VAL(6)', width: 6 }],
+        [
+          { id: 'out', label: `THM(${outW})`, width: outW },
+          { id: 'ovf', label: 'OVF', width: 1 }
+        ],
+        [],
+        72,
+        22
+      );
+      break;
+    }
+
     case 'ALU_N':
       placeRows(
         [
@@ -1333,6 +1472,68 @@ export function syncComponentPins(comp: LogicComponent, customICs: CustomICDef[]
       );
       break;
 
+    case 'HAMMING74_ENC':
+      placeRows(
+        [{ id: 'd', label: 'D(4)', width: 4 }],
+        [
+          { id: 'c', label: 'C(7)', width: 7 },
+          { id: 'p', label: 'PAR(3)', width: 3 }
+        ],
+        [],
+        78,
+        22
+      );
+      break;
+
+    case 'HAMMING74_DEC':
+      placeRows(
+        [{ id: 'c', label: 'C(7)', width: 7 }],
+        [
+          { id: 'd', label: 'D(4)', width: 4 },
+          { id: 'syn', label: 'SYN(3)', width: 3 },
+          { id: 'err', label: 'CORR', width: 1 }
+        ],
+        [],
+        86,
+        21
+      );
+      break;
+
+    case 'PISO_N':
+      placeRows(
+        [
+          { id: 'd', label: `D(${b})`, width: b },
+          { id: 'ld', label: 'LD', width: 1 },
+          { id: 'en', label: 'EN', width: 1 },
+          { id: 'clk', label: 'CLK', width: 1 }
+        ],
+        [
+          { id: 'sout', label: 'SOUT', width: 1 },
+          { id: 'busy', label: 'BUSY', width: 1 }
+        ],
+        [{ id: 'rst', label: 'RST', width: 1 }],
+        108,
+        21
+      );
+      break;
+
+    case 'SIPO_N':
+      placeRows(
+        [
+          { id: 'sin', label: 'SIN', width: 1 },
+          { id: 'en', label: 'EN', width: 1 },
+          { id: 'clk', label: 'CLK', width: 1 }
+        ],
+        [
+          { id: 'q', label: `Q(${b})`, width: b },
+          { id: 'valid', label: 'VAL', width: 1 }
+        ],
+        [{ id: 'rst', label: 'RST', width: 1 }],
+        102,
+        21
+      );
+      break;
+
     case 'LUT_TRIG':
       placeRows(
         [{ id: 'ang', label: 'ANG(8)', width: 8 }],
@@ -1392,11 +1593,15 @@ export function syncComponentPins(comp: LogicComponent, customICs: CustomICDef[]
           { id: 'we', label: 'WE', width: 1 },
           { id: 'swap', label: 'SWAP', width: 1 },
           { id: 'mapa', label: 'MADR(8)', width: 8 },
-          { id: 'sfx', label: 'SFX', width: 1 }
+          { id: 'sfx', label: 'SFX', width: 1 },
+          { id: 'pos_x', label: 'X(8)', width: 8 },
+          { id: 'pos_y', label: 'Y(8)', width: 8 },
+          { id: 'ang', label: 'ANG(8)', width: 8 },
+          { id: 'dist', label: 'DST(8)', width: 8 }
         ],
         [],
-        162,
-        20
+        218,
+        18
       );
       break;
 
@@ -1488,9 +1693,9 @@ export function syncComponentPins(comp: LogicComponent, customICs: CustomICDef[]
       break;
 
     case 'LED_BAR_8': {
-      const nb = b >= 16 ? 16 : 8;
+      const nb = b >= 32 ? 32 : b >= 16 ? 16 : b <= 4 ? 4 : 8;
       comp.bits = nb;
-      comp.w = nb === 16 ? 210 : 134;
+      comp.w = nb === 32 ? 268 : nb === 16 ? 210 : nb === 4 ? 96 : 134;
       addPin('d', 'in', -comp.w / 2, 0, `${nb}b`, nb);
       break;
     }
@@ -1916,6 +2121,340 @@ export function syncComponentPins(comp: LogicComponent, customICs: CustomICDef[]
       addPin('sfreq', 'out', comp.w / 2, 78, 'HZ(12)', 12);
       addPin('sgate', 'out', comp.w / 2, 95, 'GATE', 1);
       break;
+
+    case 'BITS_TO_BUS': {
+      const n = Math.max(2, Math.min(64, b));
+      comp.bits = n;
+      const pitch = n > 32 ? 10.5 : n > 16 ? 13 : 16.5;
+      const ch = Math.max(64, Math.round(n * pitch + 24));
+      comp.w = 122;
+      comp.h = ch;
+      const span = n > 1 ? ch - 26 : 0;
+      for (let i = 0; i < n; i++) {
+        const py = n === 1 ? 0 : -span / 2 + (span / (n - 1)) * i;
+        const lbl = n <= 16 ? `P${i}` : i === 0 || i === n - 1 || i % 4 === 0 ? `${i}` : '';
+        addPin(`in${i}`, 'in', -comp.w / 2, py, lbl, 1);
+      }
+      addPin('bus', 'out', comp.w / 2, 0, `${n}b`, n);
+      break;
+    }
+
+    case 'BUS_TO_BITS': {
+      const n = Math.max(2, Math.min(64, b));
+      comp.bits = n;
+      const pitch = n > 32 ? 10.5 : n > 16 ? 13 : 16.5;
+      const ch = Math.max(64, Math.round(n * pitch + 24));
+      comp.w = 122;
+      comp.h = ch;
+      const span = n > 1 ? ch - 26 : 0;
+      addPin('bus', 'in', -comp.w / 2, 0, `${n}b`, n);
+      for (let i = 0; i < n; i++) {
+        const py = n === 1 ? 0 : -span / 2 + (span / (n - 1)) * i;
+        const lbl = n <= 16 ? `B${i}` : i === 0 || i === n - 1 || i % 4 === 0 ? `${i}` : '';
+        addPin(`out${i}`, 'out', comp.w / 2, py, lbl, 1);
+      }
+      break;
+    }
+
+    case 'PULSE_BURST':
+      placeRows(
+        [
+          { id: 'clk', label: 'CLK', width: 1 },
+          { id: 'trg', label: 'TRG', width: 1 },
+          { id: 'rst', label: 'RST', width: 1 }
+        ],
+        [
+          { id: 'out', label: 'OUT', width: 1 },
+          { id: 'busy', label: 'BSY', width: 1 },
+          { id: 'rem', label: 'REM(6)', width: 6 }
+        ],
+        [],
+        114,
+        20
+      );
+      break;
+
+    case 'DIP_MATRIX_4X4':
+      comp.w = 128;
+      comp.h = 132;
+      addPin('val', 'out', comp.w / 2, -36, 'VAL(4)', 4);
+      addPin('row', 'out', comp.w / 2, -12, 'ROW(4)', 4);
+      addPin('col', 'out', comp.w / 2, 12, 'COL(4)', 4);
+      addPin('any', 'out', comp.w / 2, 36, 'ANY', 1);
+      break;
+
+    case 'SCHMITT_TRIG':
+      comp.w = 82;
+      comp.h = 52;
+      addPin('in0', 'in', -comp.w / 2, 0, `${b}b`, b);
+      addPin('out', 'out', comp.w / 2, 0, `${b}b`, b);
+      break;
+
+    case 'BARREL_ROT_N':
+      placeRows(
+        [
+          { id: 'a', label: `A(${b})`, width: b },
+          { id: 'sh', label: 'SH(6)', width: 6 },
+          { id: 'dir', label: 'ROR', width: 1 }
+        ],
+        [
+          { id: 'y', label: `Y(${b})`, width: b },
+          { id: 'carry', label: 'CY', width: 1 }
+        ],
+        [],
+        114,
+        22
+      );
+      break;
+
+    case 'NIBBLE_SWAP_N':
+      placeRows(
+        [{ id: 'in0', label: `IN(${b})`, width: b }],
+        [
+          { id: 'swap_b', label: `BSWP(${b})`, width: b },
+          { id: 'swap_n', label: `NSWP(${b})`, width: b },
+          { id: 'rev_bits', label: `BREV(${b})`, width: b }
+        ],
+        [],
+        116,
+        22
+      );
+      break;
+
+    case 'TRI_BUS_XCVR':
+      placeRows(
+        [
+          { id: 'a', label: `A(${b})`, width: b },
+          { id: 'b_in', label: `B(${b})`, width: b },
+          { id: 'dir', label: 'A→B', width: 1 },
+          { id: 'oe', label: 'OE', width: 1 }
+        ],
+        [
+          { id: 'b_out', label: `BO(${b})`, width: b },
+          { id: 'a_out', label: `AO(${b})`, width: b },
+          { id: 'active', label: 'ACT', width: 1 }
+        ],
+        [],
+        120,
+        20
+      );
+      break;
+
+    case 'CLAMP_N':
+      placeRows(
+        [
+          { id: 'x', label: `X(${b})`, width: b },
+          { id: 'lo', label: `MIN(${b})`, width: b },
+          { id: 'hi', label: `MAX(${b})`, width: b }
+        ],
+        [
+          { id: 'y', label: `Y(${b})`, width: b },
+          { id: 'clamped', label: 'CLP', width: 1 }
+        ],
+        [],
+        112,
+        22
+      );
+      break;
+
+    case 'ADDER_BCD':
+      placeRows(
+        [
+          { id: 'a', label: 'A(4)', width: 4 },
+          { id: 'b', label: 'B(4)', width: 4 },
+          { id: 'cin', label: 'CIN', width: 1 }
+        ],
+        [
+          { id: 's', label: 'S(4)', width: 4 },
+          { id: 'cout', label: 'COUT', width: 1 },
+          { id: 'err', label: 'ERR', width: 1 }
+        ],
+        [],
+        110,
+        22
+      );
+      break;
+
+    case 'FIXED_MUL_Q8':
+      placeRows(
+        [
+          { id: 'a', label: 'A(16)', width: 16 },
+          { id: 'b', label: 'B(16)', width: 16 }
+        ],
+        [
+          { id: 'y', label: 'Q8.8(16)', width: 16 },
+          { id: 'ovf', label: 'OVF', width: 1 }
+        ],
+        [],
+        116,
+        24
+      );
+      break;
+
+    case 'ONE_HOT_DET_N':
+      placeRows(
+        [{ id: 'd', label: `D(${b})`, width: b }],
+        [
+          { id: 'onehot', label: '1HOT', width: 1 },
+          { id: 'zero', label: 'ZERO', width: 1 },
+          { id: 'multi', label: 'MLT', width: 1 },
+          { id: 'idx', label: 'IDX(6)', width: 6 }
+        ],
+        [],
+        114,
+        19
+      );
+      break;
+
+    case 'MANCHESTER_ENC':
+      placeRows(
+        [
+          { id: 'data', label: 'DAT', width: 1 },
+          { id: 'clk', label: 'CLK', width: 1 }
+        ],
+        [
+          { id: 'man', label: 'MAN', width: 1 },
+          { id: 'clk2', label: 'CLK', width: 1 }
+        ],
+        [],
+        112,
+        22
+      );
+      break;
+
+    case 'MANCHESTER_DEC':
+      placeRows(
+        [
+          { id: 'man', label: 'MAN', width: 1 },
+          { id: 'clk', label: 'CLK', width: 1 }
+        ],
+        [
+          { id: 'data', label: 'DAT', width: 1 },
+          { id: 'valid', label: 'VLD', width: 1 }
+        ],
+        [],
+        114,
+        22
+      );
+      break;
+
+    case 'ASCII_HEX_ENC':
+      placeRows(
+        [{ id: 'val', label: 'HEX(4)', width: 4 }],
+        [{ id: 'ascii', label: 'ASC(8)', width: 8 }],
+        [],
+        112,
+        24
+      );
+      break;
+
+    case 'ASCII_HEX_DEC':
+      placeRows(
+        [{ id: 'ascii', label: 'ASC(8)', width: 8 }],
+        [
+          { id: 'val', label: 'HEX(4)', width: 4 },
+          { id: 'valid', label: 'VLD', width: 1 }
+        ],
+        [],
+        114,
+        22
+      );
+      break;
+
+    case 'SHIFT_BIDIR_N':
+      placeRows(
+        [
+          { id: 'clk', label: 'CLK', width: 1 },
+          { id: 'op', label: 'OP(2)', width: 2 },
+          { id: 'd', label: `D(${b})`, width: b },
+          { id: 'sl_in', label: 'SL', width: 1 },
+          { id: 'sr_in', label: 'SR', width: 1 },
+          { id: 'rst', label: 'RST', width: 1 }
+        ],
+        [
+          { id: 'q', label: `Q(${b})`, width: b },
+          { id: 'sl_out', label: 'QO_L', width: 1 },
+          { id: 'sr_out', label: 'QO_R', width: 1 }
+        ],
+        [],
+        126,
+        18
+      );
+      break;
+
+    case 'ONE_SHOT_MONO':
+      placeRows(
+        [
+          { id: 'clk', label: 'CLK', width: 1 },
+          { id: 'trg', label: 'TRG', width: 1 },
+          { id: 'dur', label: `DUR(${b})`, width: b },
+          { id: 'rst', label: 'RST', width: 1 }
+        ],
+        [
+          { id: 'q', label: 'Q', width: 1 },
+          { id: 'rem', label: `REM(${b})`, width: b }
+        ],
+        [],
+        118,
+        20
+      );
+      break;
+
+    case 'FREQ_METER_N':
+      placeRows(
+        [
+          { id: 'sig', label: 'SIG', width: 1 },
+          { id: 'clk', label: 'REF', width: 1 },
+          { id: 'win', label: 'WIN(8)', width: 8 },
+          { id: 'rst', label: 'RST', width: 1 }
+        ],
+        [
+          { id: 'freq', label: `HZ(${b})`, width: b },
+          { id: 'done', label: 'DONE', width: 1 }
+        ],
+        [],
+        122,
+        20
+      );
+      break;
+
+    case 'SEG14_DISPLAY':
+      comp.w = 106;
+      comp.h = 132;
+      addPin('char', 'in', -comp.w / 2, -16, 'ASC(8)', 8);
+      addPin('dp', 'in', -comp.w / 2, 16, 'DP', 1);
+      break;
+
+    case 'NEOPIXEL_STRIP':
+      comp.w = 224;
+      comp.h = 74;
+      addPin('idx', 'in', -comp.w / 2, -24, 'IDX(3)', 3);
+      addPin('rgb', 'in', -comp.w / 2, -8, 'RGB(24)', 24);
+      addPin('we', 'in', -comp.w / 2, 8, 'WE', 1);
+      addPin('clk', 'in', -comp.w / 2, 24, 'CLK', 1);
+      addPin('clr', 'in', 0, comp.h / 2, 'CLR', 1);
+      break;
+
+    case 'STEPPER_DRV':
+      comp.w = 116;
+      comp.h = 116;
+      addPin('a', 'in', -comp.w / 2, -32, 'A+', 1);
+      addPin('an', 'in', -comp.w / 2, -16, 'A-', 1);
+      addPin('b', 'in', -comp.w / 2, 0, 'B+', 1);
+      addPin('bn', 'in', -comp.w / 2, 16, 'B-', 1);
+      addPin('rst', 'in', -comp.w / 2, 32, 'RST', 1);
+      addPin('pos', 'out', comp.w / 2, 0, 'POS(8)', 8);
+      break;
+
+    case 'OSCOPE_XY':
+      comp.w = 152;
+      comp.h = 152;
+      addPin('x', 'in', -comp.w / 2, -40, 'X(6)', 6);
+      addPin('y', 'in', -comp.w / 2, -20, 'Y(6)', 6);
+      addPin('pen', 'in', -comp.w / 2, 0, 'PEN', 1);
+      addPin('clk', 'in', -comp.w / 2, 20, 'CLK', 1);
+      addPin('clr', 'in', -comp.w / 2, 40, 'CLR', 1);
+      break;
   }
 
   comp.pins = pins;
@@ -1981,7 +2520,9 @@ export function sanitizeCircuitGraph(input: {
       sliceHi: typeof r.sliceHi === 'number' && Number.isFinite(r.sliceHi) ? r.sliceHi : undefined,
       sliceLo: typeof r.sliceLo === 'number' && Number.isFinite(r.sliceLo) ? r.sliceLo : undefined,
       signedMode: Boolean(r.signedMode),
+      msbFirst: Boolean(r.msbFirst),
       modBase: typeof r.modBase === 'number' && Number.isFinite(r.modBase) ? r.modBase : undefined,
+      rayConfig: r.type === 'RAYCAST_CORE' ? normalizeRayConfig(r.rayConfig) : undefined,
       groupId: typeof r.groupId === 'string' ? r.groupId : undefined,
       groupName: typeof r.groupName === 'string' ? r.groupName : undefined,
       groupColor: typeof r.groupColor === 'string' ? r.groupColor : undefined,

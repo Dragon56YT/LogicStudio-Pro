@@ -1,8 +1,8 @@
 {
   "name": "logicstudio-pro",
   "private": true,
-  "version": "0.4.0-beta",
-  "description": "Simulador lógico digital interactivo de 1 a 64 bits con LogicScript v2, VGA RGB332, DOOM 3D y Academia desde 0.",
+  "version": "1.0.0",
+  "description": "Simulador lógico digital interactivo de 1 a 64 bits (Versión 1.0) con Web Worker, Proyectos locales, Custom ICs editables, LogicScript v2, VGA RGB332, DOOM 3D e interfaz bilingüe ES/EN.",
   "author": "Alejandro Arbós Gómez",
   "license": "MIT",
   "homepage": "https://logicstudio-pro.ai.studio",
@@ -28,7 +28,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/engine/engine.test.ts src/ui/studioHelpers.test.ts",
+    "test": "tsx --test src/engine/engine.test.ts src/ui/studioHelpers.test.ts src/ui/v1Modules.test.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {

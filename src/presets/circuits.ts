@@ -27,7 +27,9 @@ export const PRESET_LIST: PresetMeta[] = [
   { id: 'anim_32_scenes', label: '16. 🎬 Animación 32 Escenas: Pepe el Bot vs El Bug', recommendedMultiplier: 3000 },
   { id: 'uart_crc_console', label: '17. Terminal Serie + CRC-16 + Cola FIFO Hardware' },
   { id: 'dsp_math_vumeter', label: '18. Laboratorio DSP: √N, Sumador Saturado, ADC y Vúmetro' },
-  { id: 'watchdog_mod_safety', label: '19. Seguridad HW: Watchdog, Antirrebote y Contador Mod-M' }
+  { id: 'watchdog_mod_safety', label: '19. Seguridad HW: Watchdog, Antirrebote y Contador Mod-M' },
+  { id: 'bits_to_bus_lab', label: '20. Pines 1b → Bus N-Bit + Desempaquetador + 14-Seg' },
+  { id: 'peripherals_iot_lab', label: '21. Periféricos: NeoPixel RGB, Stepper, XY Scope y Manchester' }
 ];
 
 export function buildPresetCircuit(key: string): {
@@ -55,7 +57,7 @@ export function buildPresetCircuit(key: string): {
   };
 
   if (key === 'demo') {
-    add('LABEL', 0, -195, { noteText: 'LogicStudio Pro Beta 0.4 — Escalabilidad 64-Bit' });
+    add('LABEL', 0, -195, { noteText: 'LogicStudio Pro 1.0 — Escalabilidad 64-Bit' });
     const swA = add('SWITCH', -240, -100, { label: 'A', initialValue: 1 });
     const swB = add('SWITCH', -240, -30, { label: 'B', initialValue: 1 });
     const gateAnd = add('AND', -90, -65, { label: 'AND' });
@@ -706,6 +708,67 @@ export function buildPresetCircuit(key: string): {
     link(wdog, 'bark', stopw, 'lap');
     link(rst, 'out', stopw, 'rst');
     link(stopw, 'q', dispTime, 'd');
+  } else if (key === 'bits_to_bus_lab') {
+    add('LABEL', 0, -235, { noteText: 'Empaquetador Dinámico 5 Pines 1b → Bus 5b ↔ Desempaquetador + Teclado 4×4 → 14-Seg' });
+    const sws = [0, 1, 2, 3, 4].map(i =>
+      add('SWITCH', -350, -135 + i * 50, { label: `Bit ${i}`, initialValue: i === 0 || i === 2 || i === 4 ? 1 : 0 })
+    );
+    const packer = add('BITS_TO_BUS', -140, -35, { label: '5×1b → Bus 5b', bits: 5 });
+    const hexBus = add('HEX_DISPLAY_N', 75, -145, { label: 'Bus 5b', bits: 5, color: 'cyan' });
+    const unpacker = add('BUS_TO_BITS', 75, -10, { label: 'Bus 5b → 5×1b', bits: 5 });
+    const leds = [0, 1, 2, 3, 4].map(i => add('LED', 270, -110 + i * 48, { label: `L${i}`, color: 'emerald' }));
+
+    sws.forEach((sw, i) => link(sw, 'out', packer, `in${i}`));
+    link(packer, 'bus', hexBus, 'd');
+    link(packer, 'bus', unpacker, 'bus');
+    leds.forEach((led, i) => link(unpacker, `out${i}`, led, 'in0'));
+
+    const keypad = add('DIP_MATRIX_4X4', -140, 175, { label: 'Keypad 4×4' });
+    const hex2asc = add('ASCII_HEX_ENC', 75, 175, { label: 'Hex → ASCII' });
+    const seg14 = add('SEG14_DISPLAY', 270, 175, { label: 'Alfa 14-Seg', color: 'amber' });
+    link(keypad, 'val', hex2asc, 'val');
+    link(hex2asc, 'ascii', seg14, 'char');
+    link(keypad, 'any', seg14, 'dp');
+  } else if (key === 'peripherals_iot_lab') {
+    add('LABEL', 0, -235, { noteText: 'Laboratorio IoT y Vectorial: NeoPixel RGB, Motor Paso a Paso, Osciloscopio XY y Manchester' });
+    const clk = add('CLOCK', -370, -120, { label: 'CLK 8Hz', freqHz: 8 });
+    const hi = add('HIGH', -370, -35);
+
+    const cnt = add('COUNTER_N', -190, -115, { label: 'Idx 0..7', bits: 3 });
+    const rgbRom = add('ROM_N', 0, -115, {
+      label: 'Paleta 24b',
+      bits: 24,
+      addrBits: 4,
+      mem: [0xff0044n, 0xff8800n, 0xffdd00n, 0x22dd44n, 0x00e5ffn, 0x3b82f6n, 0xa855f7n, 0xff2a9dn, 0, 0, 0, 0, 0, 0, 0, 0]
+    });
+    const neo = add('NEOPIXEL_STRIP', 240, -115, { label: 'Tira NeoPixel 8×' });
+    link(clk, 'out', cnt, 'clk');
+    link(hi, 'out', cnt, 'en');
+    link(cnt, 'q', rgbRom, 'addr');
+    link(cnt, 'q', neo, 'idx');
+    link(rgbRom, 'q', neo, 'rgb');
+    link(hi, 'out', neo, 'we');
+    link(clk, 'out', neo, 'clk');
+
+    const phaseCnt = add('COUNTER_N', -190, 45, { label: 'Ángulo', bits: 6 });
+    const trig = add('LUT_TRIG', 0, 45, { label: 'Sin/Cos' });
+    const xy = add('OSCOPE_XY', 240, 65, { label: 'Osciloscopio XY', color: 'cyan' });
+    link(clk, 'out', phaseCnt, 'clk');
+    link(hi, 'out', phaseCnt, 'en');
+    link(phaseCnt, 'q', trig, 'ang');
+    link(trig, 'sin', xy, 'x');
+    link(trig, 'cos', xy, 'y');
+    link(hi, 'out', xy, 'pen');
+    link(clk, 'out', xy, 'clk');
+
+    const enc = add('MANCHESTER_ENC', -190, 185, { label: 'TX Man' });
+    const dec = add('MANCHESTER_DEC', 0, 185, { label: 'RX Man' });
+    const ledRx = add('LED', 160, 185, { label: 'Bit RX', color: 'emerald' });
+    link(hi, 'out', enc, 'data');
+    link(clk, 'out', enc, 'clk');
+    link(enc, 'man', dec, 'man');
+    link(clk, 'out', dec, 'clk');
+    link(dec, 'data', ledRx, 'in0');
   }
 
   return { components, wires };

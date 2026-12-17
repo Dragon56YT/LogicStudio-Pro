@@ -6,7 +6,6 @@ import {
 import {
   CATEGORIES,
   COMPONENT_CATALOG,
-  cloneCleanSubNetlist,
   createComponent,
   getWorldPins,
   pinWX,
@@ -14,24 +13,21 @@ import {
   sanitizeCircuitGraph,
   syncComponentPins
 } from '../engine/catalog';
+import { getComponentDoc } from '../engine/componentDocs';
 import {
   compileLogicScript,
   exportCircuitToLogicScript,
   lsLayout
 } from '../engine/logicscript';
 import { exportCircuitToLogisimCirc } from '../engine/logisimExport';
-import {
-  advanceClocks,
-  evaluateCircuitDeterministic,
-  evaluateSequentialEdges,
-  solveNetwork
-} from '../engine/simulator';
+import { evaluateCircuitDeterministic } from '../engine/simulator';
 import {
   AppSettings,
   CustomICDef,
   LogicComponent,
   PerfProfile,
   ThemeId,
+  TouchTool,
   Wire,
   WireStyle,
   WireVisibilityMode,
@@ -43,10 +39,23 @@ import {
   genId,
   isSignalNonZero,
   parseCircuitImport,
-  serializeCircuitData,
-  toUintN
+  serializeCircuitData
 } from '../engine/types';
 import { buildPresetCircuit } from '../presets/circuits';
+import {
+  CanvasCommandContext,
+  alignSelectionCmd,
+  cleanOrphanWiresCmd,
+  convertLongWiresToTunnelsCmd,
+  convertWireToTunnelCmd,
+  deleteSelectionCmd,
+  disconnectPinWiresCmd,
+  flipSelectionCmd,
+  groupSelectionCmd,
+  rotateSelectionCmd,
+  spawnClonesCmd,
+  ungroupSelectionCmd
+} from './canvasCommands';
 import { initCanvasInteraction } from './canvasInteraction';
 import {
   CANVAS_THEMES,
@@ -65,14 +74,25 @@ import {
   wireLane
 } from './canvasRenderer';
 import { ChallengesManager } from './challengesManager';
+import {
+  SubcircuitEditFrame,
+  buildCustomICDefinition,
+  commitIcEditSession,
+  enterIcEditSession,
+  loadGlobalCustomICs,
+  mergeCustomICs,
+  saveGlobalCustomICs
+} from './customIcManager';
 import { HistoryManager } from './historyManager';
+import { LANG_KEY, LanguageCode, detectInitialLanguage, t, translatePerfProfile } from './i18n';
 import { LearnManager } from './learnManager';
+import { ProjectManager } from './projectManager';
+import { SimulationBridge } from './simulationBridge';
 import { soundFX } from './sound';
 import {
   AUTOSAVE_KEY,
   DEFAULT_SETTINGS,
   FAVS_KEY,
-  GROUP_COLORS,
   LEGACY_AUTOSAVE_KEY,
   LEGACY_FAVS_KEY,
   LEGACY_PREFS_KEY,
@@ -81,8 +101,10 @@ import {
   PREFS_KEY,
   RECENT_KEY,
   SCRIPT_KEY,
+  computeCanvasDpr,
   detectCircuitConflicts,
   getDefaultExportName,
+  isCompactViewport,
   nextTheme,
   readStorageWithFallback,
   sanitizeExportFilename,
@@ -96,6 +118,7 @@ import type {
   ExportKind,
   ExportRequest,
   ModalId,
+  PendingUnsavedConfirm,
   ProbeHudSnapshot,
   StudioActions,
   StudioControllerHandle,
@@ -134,6 +157,15 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
       : false;
+  const isCoarsePointer = () =>
+    typeof window !== 'undefined' &&
+    ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      'ontouchstart' in window);
+  const isNowCompact = () =>
+    typeof window !== 'undefined'
+      ? isCompactViewport(window.innerWidth, window.innerHeight, isCoarsePointer())
+      : false;
+  let lastCompactFlag = isNowCompact();
 
   const isEcoMode = () =>
     Boolean(
@@ -154,6 +186,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
 
   let initFavs: string[] = [];
   let initRecents: string[] = [];
+  let initialStorageNotice: string | null = null;
   try {
     initFavs = JSON.parse(readStorageWithFallback(FAVS_KEY, LEGACY_FAVS_KEY) || '[]') || [];
     initRecents = JSON.parse(readStorageWithFallback(RECENT_KEY, LEGACY_RECENT_KEY) || '[]') || [];
@@ -172,12 +205,33 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     initialOnboarding = null;
   }
 
+  let initialLang: LanguageCode = 'es';
+  try {
+    initialLang = detectInitialLanguage(localStorage.getItem(LANG_KEY));
+  } catch {
+    initialLang = 'es';
+  }
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = initialLang;
+  }
+
+  const projectMgr = new ProjectManager();
+  const globalIcLoad = loadGlobalCustomICs();
+  if (projectMgr.corruptionRecovered || globalIcLoad.corruptionRecovered) {
+    initialStorageNotice =
+      initialLang === 'en'
+        ? 'Corrupted local storage entries were safely recovered without affecting the simulator.'
+        : 'Se recuperaron datos dañados en almacenamiento local de forma segura sin afectar el simulador.';
+  }
+
   const state = {
+    language: initialLang as LanguageCode,
+    workerActive: false,
     theme: 'cyber' as ThemeId,
     presetId: 'demo',
     components: [] as LogicComponent[],
     wires: [] as Wire[],
-    customICs: [] as CustomICDef[],
+    customICs: [...globalIcLoad.customICs] as CustomICDef[],
 
     libHidden: false,
     libCatFilter: 'ALL',
@@ -205,7 +259,6 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     globalClockHz: 2.0,
     clockMultiplier: 1,
     simTime: 0,
-    oscillationTickTimer: 0,
 
     wireStyle: 'bezier' as WireStyle,
     wireVisibility: 'all' as WireVisibilityMode,
@@ -217,9 +270,12 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     newlyAddedHighlights: new Map<string, number>(),
 
     mode: 'IDLE' as 'IDLE' | 'PANNING' | 'DRAGGING_COMP' | 'MARQUEE' | 'WIRING' | 'DRAGGING_WIRE_HANDLE',
+    touchTool: 'select' as TouchTool,
+    wireLocked: false,
     spacePressed: false,
     spaceDidPan: false,
     dragMoved: false,
+    dragCommitted: true,
     wireDragMoved: false,
     dragWireHandle: null as { wireId: string; axis: 'x' | 'y'; startOffset: number } | null,
     dragStartWorld: { x: 0, y: 0 },
@@ -228,6 +284,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     marqueeRect: null as { x: number; y: number; w: number; h: number } | null,
     activePressId: null as string | null,
     activeGamepadId: null as string | null,
+    activeKeypadId: null as string | null,
     activeSliderId: null as string | null,
     inlineEditCompId: null as string | null,
 
@@ -241,7 +298,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     probeStats: new Map<string, ProbeStat>(),
     probeHud: {
       active: false,
-      targetName: 'Pasa sobre cable/pin',
+      targetName: t(initialLang, 'status.probeIdle'),
       stateVal: '--',
       freqVal: '0.0 Hz',
       dutyVal: '0%',
@@ -266,6 +323,11 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     scriptInitialText: '',
     scriptInitialTab: 'ls' as 'ls' | 'circ',
 
+    editStack: [] as SubcircuitEditFrame[],
+    storageRecoveryNotice: initialStorageNotice as string | null,
+    pendingUnsavedConfirm: null as PendingUnsavedConfirm | null,
+    pendingActionAfterConfirm: null as (() => void) | null,
+
     conflicts: [] as ConflictTarget[],
     conflictSig: '',
     conflictCursor: 0,
@@ -278,9 +340,16 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     liveTick: 0
   };
 
-  // Subscription management for React
   const listeners = new Set<() => void>();
   let snapshotCache: StudioUIState | null = null;
+
+  function tr(key: Parameters<typeof t>[1], vars?: Record<string, string | number>): string {
+    return t(state.language, key, vars);
+  }
+
+  function msg(esText: string, enText: string): string {
+    return state.language === 'en' ? enText : esText;
+  }
 
   function buildSnapshot(): StudioUIState {
     const auto = historyMgr.getAutosaveInfo();
@@ -289,7 +358,20 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     const hasGroupInSelection = [...state.selectedIds].some(
       id => state.components.find(c => c.id === id)?.groupId
     );
+    const activeProj = projectMgr.getActiveProjectMeta();
+    const unsavedProj = Boolean(
+      activeProj &&
+        projectMgr.hasUnsavedChanges({
+          components: state.components,
+          wires: state.wires,
+          customICs: state.customICs
+        })
+    );
+    const topEdit = state.editStack[state.editStack.length - 1];
+
     return {
+      language: state.language,
+      workerActive: state.workerActive,
       theme: state.theme,
       presetId: state.presetId,
       simRunning: state.simRunning,
@@ -299,6 +381,10 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       wireVisibility: state.wireVisibility,
       probeMode: state.probeMode,
       soundEnabled: soundFX.enabled,
+      touchTool: state.touchTool,
+      isTouchViewport: isCoarsePointer(),
+      isCompactViewport: isNowCompact(),
+      isWiringPending: state.mode === 'WIRING' && state.wireLocked && Boolean(state.wiringFrom),
 
       canUndo: historyMgr.canUndo(),
       canRedo: historyMgr.canRedo(),
@@ -313,6 +399,16 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       hasUnexportedChanges: historyMgr.hasUnexportedChanges(),
       conflicts: state.conflicts,
       conflictCursor: state.conflictCursor,
+
+      projects: projectMgr.listProjects(),
+      activeProjectId: activeProj ? activeProj.id : null,
+      activeProjectName: activeProj ? activeProj.name : '',
+      hasUnsavedProjectChanges: unsavedProj,
+      storageRecoveryNotice: state.storageRecoveryNotice,
+      editingIC: topEdit
+        ? { icId: topEdit.icId, name: topEdit.icName, depth: state.editStack.length }
+        : null,
+      pendingUnsavedConfirm: state.pendingUnsavedConfirm,
 
       analyzerOpen: state.analyzerOpen,
       analyzerPaused: state.analyzerPaused,
@@ -361,8 +457,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
 
   function notify(): void {
     if (
-      typeof window !== 'undefined' &&
-      window.innerWidth <= 720 &&
+      isNowCompact() &&
       !state.libHidden &&
       (state.selectedIds.size > 0 || state.selectedWireId !== null)
     ) {
@@ -385,13 +480,12 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     }
   }
 
-  // Toast queue
-  function showToast(msg: string, type: 'info' | 'warn' = 'info'): void {
+  function showToast(textMsg: string, type: 'info' | 'warn' = 'info'): void {
     const id = genId('toast');
-    state.toasts = [...state.toasts.slice(-2), { id, msg, type }];
+    state.toasts = [...state.toasts.slice(-2), { id, msg: textMsg, type }];
     notify();
     setTimeout(() => {
-      state.toasts = state.toasts.filter(t => t.id !== id);
+      state.toasts = state.toasts.filter(x => x.id !== id);
       notify();
     }, 2400);
   }
@@ -414,12 +508,57 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
         ok = false;
       }
       ta.remove();
-      showToast(ok ? okMsg : 'No se pudo copiar automáticamente', ok ? 'info' : 'warn');
+      showToast(
+        ok ? okMsg : msg('No se pudo copiar automáticamente', 'Could not copy to clipboard automatically'),
+        ok ? 'info' : 'warn'
+      );
     }
   }
 
-  // Visual render scheduling
-  const RS = { dirty: true, until: 0, miniAt: 0, w: 0, h: 0, ro: null as ResizeObserver | boolean | null };
+  const RS = {
+    dirty: true,
+    until: 0,
+    miniAt: 0,
+    left: 0,
+    top: 0,
+    w: 0,
+    h: 0,
+    aw: 0,
+    ah: 0,
+    lastMiniSig: '',
+    ro: null as ResizeObserver | boolean | null,
+    aro: null as ResizeObserver | boolean | null
+  };
+  function syncCanvasBounds(): void {
+    const rect = canvasWrap.getBoundingClientRect();
+    const cw = Math.round(rect.width || canvasWrap.clientWidth);
+    const ch = Math.round(rect.height || canvasWrap.clientHeight);
+    RS.left = rect.left;
+    RS.top = rect.top;
+    if (cw > 0 && ch > 0 && (cw !== RS.w || ch !== RS.h)) {
+      RS.w = cw;
+      RS.h = ch;
+    }
+    const awrap = analyzerCanvas.parentElement;
+    if (awrap) {
+      const arect = awrap.getBoundingClientRect();
+      const aw = Math.round(arect.width || awrap.clientWidth);
+      const ah = Math.round(arect.height || awrap.clientHeight);
+      if (aw > 0 && ah > 0) {
+        RS.aw = aw;
+        RS.ah = ah;
+      }
+    }
+  }
+  function getWrapDims(): { left: number; top: number; width: number; height: number } {
+    if (RS.w <= 0 || RS.h <= 0) syncCanvasBounds();
+    return {
+      left: RS.left,
+      top: RS.top,
+      width: RS.w || 800,
+      height: RS.h || 600
+    };
+  }
   function markDirty(ms = 0): void {
     RS.dirty = true;
     if (ms) RS.until = Math.max(RS.until, performance.now() + ms);
@@ -475,7 +614,25 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     markDirty(1600);
   }
 
-  // Extracted managers
+  // Web Worker simulation bridge
+  const simBridge = new SimulationBridge({
+    onAudio: triggers => {
+      for (const trEvt of triggers) {
+        if (trEvt.kind === 'BUZZER') soundFX.playBuzzer(trEvt.hz);
+        else soundFX.playBuzzer(trEvt.hz, trEvt.wave);
+      }
+    },
+    onStatusChange: active => {
+      state.workerActive = active;
+      if (active) syncWorker();
+      notify();
+    }
+  });
+
+  function syncWorker(): void {
+    simBridge.syncGraph(state.components, state.wires, state.customICs, state.globalClockHz);
+  }
+
   const historyMgr = new HistoryManager({
     getCircuit: () => ({
       components: state.components,
@@ -486,7 +643,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       const clean = sanitizeCircuitGraph(data);
       state.components = clean.components;
       state.wires = clean.wires;
-      state.customICs = clean.customICs;
+      state.customICs = mergeCustomICs(state.customICs, clean.customICs);
       if (state.memCompId && !state.components.some(c => c.id === state.memCompId)) {
         state.memCompId = null;
         if (state.activeModal === 'mem-modal') state.activeModal = null;
@@ -495,6 +652,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       state.selectedWireId = null;
       evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
       refreshConflicts();
+      syncWorker();
       markDirty(300);
     },
     isEcoMode,
@@ -508,6 +666,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       customICs: state.customICs
     }),
     loadLessonCircuit: (built, lessonNum) => {
+      state.editStack = [];
       state.components = built.components;
       state.wires = built.wires;
       state.analyzerSamples = [];
@@ -515,11 +674,12 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       state.selectedWireId = null;
       evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
       historyMgr.saveSnapshot();
+      syncWorker();
       centerAndFitView();
       refreshConflicts();
       state.activeModal = null;
       soundFX.playPop(780);
-      showToast(`Plantilla cargada: Lección ${lessonNum}`);
+      showToast(msg(`Plantilla cargada: Lección ${lessonNum}`, `Starter loaded: Lesson ${lessonNum}`));
       markDirty(300);
       notify();
     },
@@ -541,7 +701,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       customICs: state.customICs
     }),
     getCanvasCenterWorld: () => {
-      const wrap = canvasWrap.getBoundingClientRect();
+      const wrap = getWrapDims();
       return {
         x: (wrap.width / 2 - state.view.x) / state.view.zoom,
         y: (wrap.height / 2 - state.view.y) / state.view.zoom
@@ -550,12 +710,13 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     evaluateAndSave: () => {
       evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
       historyMgr.saveSnapshot();
+      syncWorker();
       refreshConflicts();
       markDirty(250);
     },
     onCelebrate: () => {
       soundFX.playPop(988);
-      const wrap = canvasWrap.getBoundingClientRect();
+      const wrap = getWrapDims();
       const c = screenToWorld(wrap.width / 2, wrap.height / 2);
       spawnSparks(c.x, c.y, 28);
       spawnRipple(c.x, c.y, null, 90);
@@ -570,11 +731,32 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     }
   });
 
+  function guardUnsavedSwitch(actionFn: () => void): void {
+    const activeProj = projectMgr.getActiveProjectMeta();
+    if (
+      activeProj &&
+      state.editStack.length === 0 &&
+      projectMgr.hasUnsavedChanges({
+        components: state.components,
+        wires: state.wires,
+        customICs: state.customICs
+      })
+    ) {
+      state.pendingUnsavedConfirm = { projectName: activeProj.name };
+      state.pendingActionAfterConfirm = actionFn;
+      state.activeModal = 'confirm-unsaved-modal';
+      notify();
+      return;
+    }
+    actionFn();
+  }
+
   function savePrefs(): void {
     try {
       SETTINGS.defaultWireStyle = state.wireStyle;
       SETTINGS.wireVisibility = state.wireVisibility;
       SETTINGS.clockMultiplier = state.clockMultiplier;
+      localStorage.setItem(LANG_KEY, state.language);
       localStorage.setItem(
         PREFS_KEY,
         JSON.stringify({
@@ -585,7 +767,8 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
           hz: state.globalClockHz,
           clockMultiplier: state.clockMultiplier,
           settings: SETTINGS,
-          libHidden: state.libHidden
+          libHidden: state.libHidden,
+          language: state.language
         })
       );
     } catch {
@@ -610,7 +793,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
 
   function pushRecentType(type: string): void {
     if (type === 'CUSTOM_IC') return;
-    state.recentTypes = [type, ...state.recentTypes.filter(t => t !== type)].slice(0, 6);
+    state.recentTypes = [type, ...state.recentTypes.filter(x => x !== type)].slice(0, 6);
     try {
       localStorage.setItem(RECENT_KEY, JSON.stringify(state.recentTypes));
     } catch {
@@ -811,7 +994,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     if (!targetWire && !targetPin) {
       state.probeHud = {
         active: true,
-        targetName: 'Pasa sobre cable/pin',
+        targetName: tr('status.probeIdle'),
         stateVal: '--',
         freqVal: '0.0 Hz',
         dutyVal: '0%',
@@ -828,7 +1011,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       const duty = stat && stat.totalTime > 0 ? Math.round((stat.highTime / stat.totalTime) * 100) : isSignalNonZero(targetWire.signal) ? 100 : 0;
       state.probeHud = {
         active: true,
-        targetName: pw > 1 ? `Bus ${pw}b` : `Cable #${targetWire.id.slice(-3)}`,
+        targetName: pw > 1 ? `Bus ${pw}b` : `${msg('Cable', 'Wire')} #${targetWire.id.slice(-3)}`,
         stateVal: sig,
         freqVal: `${(stat ? stat.freqHz : 0).toFixed(1)} Hz`,
         dutyVal: `${duty}%`,
@@ -872,7 +1055,49 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     }
   }
 
-  // Circuit operations
+  // Canvas commands context
+  const cmdCtx: CanvasCommandContext = {
+    getComponents: () => state.components,
+    setComponents: c => {
+      state.components = c;
+    },
+    getWires: () => state.wires,
+    setWires: w => {
+      state.wires = w;
+    },
+    getCustomICs: () => state.customICs,
+    getSelectedIds: () => state.selectedIds,
+    setSelectedIds: s => {
+      state.selectedIds = s;
+    },
+    getSelectedWireId: () => state.selectedWireId,
+    setSelectedWireId: id => {
+      state.selectedWireId = id;
+    },
+    noSpawnAnim: () => isEcoMode() || SETTINGS.reduceAnimations || prefersReducedMotion,
+    onCircuitMutated: opts => {
+      if (opts?.evaluate) {
+        evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+        refreshConflicts();
+      }
+      if (opts?.saveHistory) historyMgr.saveSnapshot();
+      syncWorker();
+      markDirty(opts?.dirtyMs ?? 250);
+      notify();
+    },
+    onVisualChangeOnly: opts => {
+      if (opts?.saveHistory) historyMgr.saveSnapshot();
+      syncWorker();
+      markDirty(opts?.dirtyMs ?? 250);
+      notify();
+    },
+    playClick: high => soundFX.playClick(high),
+    playPop: f => soundFX.playPop(f),
+    spawnSparks,
+    showToast
+  };
+
+  // Circuit manipulation operations
   function addComponentToCanvas(
     type: string,
     wx: number,
@@ -884,7 +1109,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     const opts: Parameters<typeof createComponent>[3] = {
       ...restOpts,
       customICs: state.customICs,
-      noAnim: restOpts.noAnim ?? isEcoMode()
+      noAnim: restOpts.noAnim ?? (isEcoMode() || SETTINGS.reduceAnimations || prefersReducedMotion)
     };
     if (meta?.scalableBits && opts.bits === undefined) {
       opts.bits = SETTINGS.defaultBitWidth || meta.defaultBits || 8;
@@ -900,142 +1125,43 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
     refreshConflicts();
     historyMgr.saveSnapshot();
+    syncWorker();
     markDirty(300);
     notify();
   }
 
   function addComponentFromLibrary(type: string, icDefId?: string): void {
-    const wrap = canvasWrap.getBoundingClientRect();
+    const wrap = getWrapDims();
     const cw = screenToWorld(wrap.width / 2 + (Math.random() - 0.5) * 40, wrap.height / 2 + (Math.random() - 0.5) * 40);
     addComponentToCanvas(type, cw.x, cw.y, { icDefId: icDefId || null, highlight: true });
-  }
-
-  function deleteSelection(): void {
-    if (state.selectedWireId) {
-      state.wires = state.wires.filter(w => w.id !== state.selectedWireId);
-      state.selectedWireId = null;
-      soundFX.playClick(false);
-      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-      refreshConflicts();
-      historyMgr.saveSnapshot();
-      markDirty(250);
-      notify();
-      return;
-    }
-    if (state.selectedIds.size > 0) {
-      for (const id of state.selectedIds) {
-        const c = state.components.find(x => x.id === id);
-        if (c) spawnSparks(c.x, c.y);
-      }
-      state.components = state.components.filter(c => !state.selectedIds.has(c.id));
-      state.wires = state.wires.filter(w => !state.selectedIds.has(w.fromCompId) && !state.selectedIds.has(w.toCompId));
-      state.selectedIds.clear();
-      soundFX.playClick(false);
-      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-      refreshConflicts();
-      historyMgr.saveSnapshot();
-      markDirty(250);
+    if (isNowCompact() && !state.libHidden) {
+      state.libHidden = true;
       notify();
     }
   }
 
-  function spawnClones(srcComps: LogicComponent[], srcWires: Wire[], offset: number): void {
-    const idMap = new Map<string, string>();
-    const groupIdMap = new Map<string, string>();
-    const newComps: LogicComponent[] = [];
-    for (const orig of srcComps) {
-      const clone = deserializeCircuitData<LogicComponent>(serializeCircuitData(orig, false));
-      clone.id = genId('c');
-      if (orig.groupId) {
-        let mappedGrp = groupIdMap.get(orig.groupId);
-        if (!mappedGrp) {
-          mappedGrp = genId('grp');
-          groupIdMap.set(orig.groupId, mappedGrp);
-        }
-        clone.groupId = mappedGrp;
-      }
-      clone.x += offset;
-      clone.y += offset;
-      const noAnim = isEcoMode() || SETTINGS.reduceAnimations || prefersReducedMotion;
-      clone.spawnScale = noAnim ? 1 : 0.2;
-      clone.spawnVel = noAnim ? 0 : 8.5;
-      if (clone.type === 'CUSTOM_IC') {
-        const def = state.customICs.find(d => d.id === clone.icDefId) || clone.icSnapshot;
-        if (def) clone.internalState.subState = cloneCleanSubNetlist(def.netlist);
-      }
-      idMap.set(orig.id, clone.id);
-      newComps.push(clone);
-    }
-    const newWires: Wire[] = srcWires
-      .filter(w => idMap.has(w.fromCompId) && idMap.has(w.toCompId))
-      .map(w => ({
-        id: genId('w'),
-        fromCompId: idMap.get(w.fromCompId)!,
-        fromPinId: w.fromPinId,
-        toCompId: idMap.get(w.toCompId)!,
-        toPinId: w.toPinId,
-        signal: 0,
-        width: w.width,
-        curveOffset: w.curveOffset,
-        waypoints: w.waypoints ? w.waypoints.map(pt => ({ ...pt })) : undefined,
-        customColor: w.customColor
-      }));
-    state.components.push(...newComps);
-    state.wires.push(...newWires);
-    state.selectedIds = new Set(newComps.map(c => c.id));
-    state.selectedWireId = null;
-    soundFX.playPop(720);
-    evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-    refreshConflicts();
-    historyMgr.saveSnapshot();
-    markDirty(300);
-    notify();
-  }
+  const deleteSelection = () => deleteSelectionCmd(cmdCtx);
 
   function duplicateSelection(): void {
     if (state.selectedIds.size === 0) return;
     const comps = state.components.filter(c => state.selectedIds.has(c.id));
-    spawnClones(comps, state.wires, 24);
+    spawnClonesCmd(cmdCtx, comps, state.wires, 24);
   }
 
   function groupSelection(customName?: string): void {
-    const comps = state.components.filter(c => state.selectedIds.has(c.id));
-    if (comps.length < 2) {
-      showToast('Selecciona 2 o más componentes para agruparlos', 'warn');
-      return;
-    }
-    const existingGroups = new Set(state.components.map(c => c.groupId).filter(Boolean));
-    const gid = genId('grp');
-    const gname = (customName || `Módulo ${existingGroups.size + 1}`).trim();
-    const gcolor = GROUP_COLORS[existingGroups.size % GROUP_COLORS.length];
-    comps.forEach(c => {
-      c.groupId = gid;
-      c.groupName = gname;
-      c.groupColor = gcolor;
+    groupSelectionCmd(cmdCtx, customName, {
+      modulePrefix: msg('Módulo', 'Module'),
+      needTwo: msg('Selecciona 2 o más componentes para agruparlos', 'Select 2 or more components to group them'),
+      created: (name, count) =>
+        msg(`Grupo "${name}" creado (${count} elementos)`, `Group "${name}" created (${count} items)`)
     });
-    soundFX.playPop(820);
-    historyMgr.saveSnapshot();
-    markDirty(250);
-    showToast(`Grupo "${gname}" creado (${comps.length} elementos)`);
-    notify();
   }
 
   function ungroupSelection(): void {
-    const comps = state.components.filter(c => state.selectedIds.has(c.id) && c.groupId);
-    if (comps.length === 0) {
-      showToast('Los elementos seleccionados no pertenecen a ningún grupo', 'warn');
-      return;
-    }
-    comps.forEach(c => {
-      delete c.groupId;
-      delete c.groupName;
-      delete c.groupColor;
+    ungroupSelectionCmd(cmdCtx, {
+      noneInGroup: msg('Los elementos seleccionados no pertenecen a ningún grupo', 'Selected items do not belong to any group'),
+      removed: count => msg(`Desagrupados ${count} componente(s)`, `Ungrouped ${count} component(s)`)
     });
-    soundFX.playClick(false);
-    historyMgr.saveSnapshot();
-    markDirty(250);
-    showToast(`Desagrupados ${comps.length} componente(s)`);
-    notify();
   }
 
   function copySelection(cut = false): void {
@@ -1044,81 +1170,27 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     const wires = state.wires.filter(w => state.selectedIds.has(w.fromCompId) && state.selectedIds.has(w.toCompId));
     state.clipboard = deserializeCircuitData(serializeCircuitData({ comps, wires }, false));
     state.pasteOffsetCount = 0;
-    showToast(cut ? 'Cortado' : `Copiado (${comps.length})`);
+    showToast(cut ? msg('Cortado', 'Cut') : msg(`Copiado (${comps.length})`, `Copied (${comps.length})`));
     if (cut) deleteSelection();
   }
 
   function pasteClipboard(): void {
     if (!state.clipboard || !state.clipboard.comps.length) {
-      showToast('Portapapeles vacío', 'warn');
+      showToast(msg('Portapapeles vacío', 'Clipboard is empty'), 'warn');
       return;
     }
     state.pasteOffsetCount++;
-    spawnClones(state.clipboard.comps, state.clipboard.wires, 24 * state.pasteOffsetCount);
+    spawnClonesCmd(cmdCtx, state.clipboard.comps, state.clipboard.wires, 24 * state.pasteOffsetCount);
   }
 
-  function rotateSelection(dir = 1): void {
-    const cs = state.components.filter(c => state.selectedIds.has(c.id) && c.type !== 'LABEL');
-    if (!cs.length) return;
-    cs.forEach(c => {
-      c.rot = (((c.rot || 0) + dir) % 4 + 4) % 4;
-    });
-    soundFX.playClick(true);
-    historyMgr.saveSnapshot();
-    markDirty(250);
-  }
-
-  function flipSelection(): void {
-    const cs = state.components.filter(c => state.selectedIds.has(c.id) && c.type !== 'LABEL');
-    if (!cs.length) return;
-    cs.forEach(c => {
-      c.flip = !c.flip;
-    });
-    soundFX.playClick(true);
-    historyMgr.saveSnapshot();
-    markDirty(250);
-  }
-
-  function alignSelection(mode: string): void {
-    const cs = state.components.filter(c => state.selectedIds.has(c.id));
-    if (cs.length < 2) return;
-    const ext = (c: LogicComponent) => {
-      const o = (c.rot || 0) % 2 === 1;
-      return { hw: (o ? c.h : c.w) / 2, hh: (o ? c.w : c.h) / 2 };
-    };
-    const minL = Math.min(...cs.map(c => c.x - ext(c).hw));
-    const maxR = Math.max(...cs.map(c => c.x + ext(c).hw));
-    const minT = Math.min(...cs.map(c => c.y - ext(c).hh));
-    const maxB = Math.max(...cs.map(c => c.y + ext(c).hh));
-    const g = (v: number) => Math.round(v / 10) * 10;
-
-    if (mode === 'dist-h' || mode === 'dist-v') {
-      if (cs.length < 3) {
-        showToast('Distribuir necesita 3 o más componentes', 'warn');
-        return;
-      }
-      const key = mode === 'dist-h' ? 'x' : 'y';
-      cs.sort((a, b) => a[key] - b[key]);
-      const first = cs[0][key];
-      const step = (cs[cs.length - 1][key] - first) / (cs.length - 1);
-      cs.forEach((c, i) => {
-        c[key] = g(first + i * step);
-      });
-    } else {
-      cs.forEach(c => {
-        const e = ext(c);
-        if (mode === 'left') c.x = g(minL + e.hw);
-        else if (mode === 'right') c.x = g(maxR - e.hw);
-        else if (mode === 'hcenter') c.x = g((minL + maxR) / 2);
-        else if (mode === 'top') c.y = g(minT + e.hh);
-        else if (mode === 'bottom') c.y = g(maxB - e.hh);
-        else if (mode === 'vcenter') c.y = g((minT + maxB) / 2);
-      });
-    }
-    soundFX.playPop(640);
-    historyMgr.saveSnapshot();
-    markDirty(250);
-  }
+  const rotateSelection = (dir = 1) => rotateSelectionCmd(cmdCtx, dir);
+  const flipSelection = () => flipSelectionCmd(cmdCtx);
+  const alignSelection = (mode: string) =>
+    alignSelectionCmd(
+      cmdCtx,
+      mode,
+      msg('Distribuir necesita 3 o más componentes', 'Distribute requires 3 or more components')
+    );
 
   function nudgeSelection(dx: number, dy: number): void {
     if (state.selectedIds.size === 0) return;
@@ -1130,11 +1202,14 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     }
     markDirty(200);
     clearTimeout(state.nudgeTimer);
-    state.nudgeTimer = setTimeout(() => historyMgr.saveSnapshot(), 350);
+    state.nudgeTimer = setTimeout(() => {
+      historyMgr.saveSnapshot();
+      syncWorker();
+    }, 350);
   }
 
   function centerAndFitView(): void {
-    const wrap = canvasWrap.getBoundingClientRect();
+    const wrap = getWrapDims();
     if (!wrap.width || !wrap.height) return;
     if (state.components.length === 0) {
       state.view.targetX = wrap.width / 2;
@@ -1165,7 +1240,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
   }
 
   function zoomToSelection(): void {
-    const wrap = canvasWrap.getBoundingClientRect();
+    const wrap = getWrapDims();
     if (!wrap.width || !wrap.height) return;
     let targetComps = state.components.filter(c => state.selectedIds.has(c.id));
     if (targetComps.length === 0 && state.selectedWireId) {
@@ -1211,165 +1286,56 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       state.selectedWireId = target.id;
     }
 
-    const wrap = canvasWrap.getBoundingClientRect();
+    const wrap = getWrapDims();
     const targetZoom = Math.max(0.9, state.view.zoom);
     state.view.targetZoom = targetZoom;
     state.view.targetX = wrap.width / 2 - target.x * targetZoom;
     state.view.targetY = wrap.height / 2 - target.y * targetZoom;
     markDirty(450);
     showToast(
-      `Centrado en conflicto (${idx + 1}/${state.conflicts.length}): ${target.label}`,
+      msg(
+        `Centrado en conflicto (${idx + 1}/${state.conflicts.length}): ${target.label}`,
+        `Focused conflict (${idx + 1}/${state.conflicts.length}): ${target.label}`
+      ),
       'warn'
     );
     notify();
   }
 
-  function disconnectPinWires(compId: string, pinId: string): void {
-    const before = state.wires.length;
-    state.wires = state.wires.filter(
-      w => !((w.fromCompId === compId && w.fromPinId === pinId) || (w.toCompId === compId && w.toPinId === pinId))
-    );
-    if (state.wires.length !== before) {
-      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-      refreshConflicts();
-      historyMgr.saveSnapshot();
-      markDirty(250);
-      showToast('Pin desconectado');
-      notify();
-    }
-  }
+  const disconnectPinWires = (compId: string, pinId: string) =>
+    disconnectPinWiresCmd(cmdCtx, compId, pinId, msg('Pin desconectado', 'Pin disconnected'));
 
-  function cleanOrphanWires(): void {
-    const compMap = new Map(state.components.map(c => [c.id, c]));
-    const before = state.wires.length;
-    state.wires = state.wires.filter(w => {
-      const cf = compMap.get(w.fromCompId);
-      const ct = compMap.get(w.toCompId);
-      if (!cf || !ct) return false;
-      return cf.pins.some(p => p.id === w.fromPinId) && ct.pins.some(p => p.id === w.toPinId);
+  const cleanOrphanWires = () =>
+    cleanOrphanWiresCmd(cmdCtx, {
+      removed: n => msg(`Limpiados ${n} cable(s) huérfano(s)`, `Removed ${n} orphan wire(s)`),
+      none: msg('No hay cables huérfanos o rotos', 'No orphan or broken wires found')
     });
-    const removed = before - state.wires.length;
-    if (removed > 0) {
-      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-      refreshConflicts();
-      historyMgr.saveSnapshot();
-      markDirty(250);
-      showToast(`Limpiados ${removed} cable(s) huérfano(s)`);
-      notify();
-    } else {
-      showToast('No hay cables huérfanos o rotos');
-    }
-  }
 
-  function convertWireToTunnel(wireId: string): void {
-    const w = state.wires.find(x => x.id === wireId);
-    if (!w) return;
-    const cFrom = state.components.find(c => c.id === w.fromCompId);
-    const cTo = state.components.find(c => c.id === w.toCompId);
-    const pFrom = cFrom?.pins.find(p => p.id === w.fromPinId);
-    const pTo = cTo?.pins.find(p => p.id === w.toPinId);
-    if (!cFrom || !cTo || !pFrom || !pTo) return;
-    const bits = Math.max(1, Math.min(64, pFrom.width || pTo.width || w.width || 1));
-    const baseTag = (cFrom.label || pFrom.label || 'NET').replace(/[^A-Za-z0-9_]/g, '_').toUpperCase().slice(0, 10) || 'NET';
-    let tag = baseTag;
-    let seq = 1;
-    while (state.components.some(c => c.type === 'TUNNEL' && c.tunnelTag === tag)) {
-      tag = `${baseTag}_${seq++}`;
-    }
-
-    const sx = pinWX(cFrom, pFrom);
-    const sy = pinWY(cFrom, pFrom);
-    const tx = createComponent('TUNNEL', sx + 70, sy, { bits, tunnelDir: 'out', tunnelTag: tag });
-    state.components.push(tx);
-
-    const dx = pinWX(cTo, pTo);
-    const dy = pinWY(cTo, pTo);
-    const rx = createComponent('TUNNEL', dx - 70, dy, { bits, tunnelDir: 'in', tunnelTag: tag });
-    state.components.push(rx);
-
-    state.wires = state.wires.filter(x => x.id !== w.id);
-    state.wires.push(
-      { id: genId('w'), fromCompId: cFrom.id, fromPinId: pFrom.id, toCompId: tx.id, toPinId: 'in0', signal: 0, width: bits },
-      { id: genId('w'), fromCompId: rx.id, fromPinId: 'out', toCompId: cTo.id, toPinId: pTo.id, signal: 0, width: bits }
+  const convertWireToTunnel = (wireId: string) =>
+    convertWireToTunnelCmd(cmdCtx, wireId, tag =>
+      msg(`Cable convertido en túnel inalámbrico "${tag}"`, `Converted wire to wireless tunnel "${tag}"`)
     );
-    state.selectedWireId = null;
-    state.selectedIds = new Set([tx.id, rx.id]);
-    evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-    refreshConflicts();
-    historyMgr.saveSnapshot();
-    soundFX.playPop(760);
-    showToast(`Cable convertido en túnel inalámbrico "${tag}"`);
-    markDirty(250);
-    notify();
-  }
 
-  function convertLongWiresToTunnels(minDist = 380, onlySelection = false): void {
-    const longWires = state.wires.filter(w => {
-      if (onlySelection && !state.selectedIds.has(w.fromCompId) && !state.selectedIds.has(w.toCompId)) return false;
-      const cFrom = state.components.find(c => c.id === w.fromCompId);
-      const cTo = state.components.find(c => c.id === w.toCompId);
-      const pFrom = cFrom?.pins.find(p => p.id === w.fromPinId);
-      const pTo = cTo?.pins.find(p => p.id === w.toPinId);
-      if (!cFrom || !cTo || !pFrom || !pTo) return false;
-      if (cFrom.type === 'TUNNEL' || cTo.type === 'TUNNEL') return false;
-      if (onlySelection) return true;
-      return Math.hypot(pinWX(cTo, pTo) - pinWX(cFrom, pFrom), pinWY(cTo, pTo) - pinWY(cFrom, pFrom)) >= minDist;
+  const convertLongWiresToTunnels = (minDist = 380, onlySelection = false) =>
+    convertLongWiresToTunnelsCmd(cmdCtx, minDist, onlySelection, {
+      none: onlySelection
+        ? msg('La selección no tiene cables para convertir', 'Selection has no wires to convert')
+        : msg('No hay cables largos (>380px) para convertir', 'No long wires (>380px) to convert'),
+      converted: n => msg(`${n} cable(s) convertidos en túneles inalámbricos`, `${n} wire(s) converted to wireless tunnels`)
     });
-    if (longWires.length === 0) {
-      showToast(onlySelection ? 'La selección no tiene cables para convertir' : 'No hay cables largos (>380px) para convertir', 'warn');
-      return;
-    }
-    const txByNet = new Map<string, LogicComponent>();
-    let converted = 0;
-    for (const w of longWires) {
-      const cFrom = state.components.find(c => c.id === w.fromCompId);
-      const cTo = state.components.find(c => c.id === w.toCompId);
-      const pFrom = cFrom?.pins.find(p => p.id === w.fromPinId);
-      const pTo = cTo?.pins.find(p => p.id === w.toPinId);
-      if (!cFrom || !cTo || !pFrom || !pTo) continue;
-      const netKey = `${cFrom.id}|${pFrom.id}`;
-      const bits = Math.max(1, Math.min(64, pFrom.width || pTo.width || w.width || 1));
-      let tx = txByNet.get(netKey);
-      if (!tx) {
-        const baseTag = (cFrom.label || pFrom.label || 'BUS').replace(/[^A-Za-z0-9_]/g, '_').toUpperCase().slice(0, 8) || 'BUS';
-        let tag = baseTag;
-        let seq = 1;
-        while (state.components.some(c => c.type === 'TUNNEL' && c.tunnelTag === tag)) {
-          tag = `${baseTag}_${seq++}`;
-        }
-        tx = createComponent('TUNNEL', pinWX(cFrom, pFrom) + 70, pinWY(cFrom, pFrom), { bits, tunnelDir: 'out', tunnelTag: tag });
-        state.components.push(tx);
-        state.wires.push({ id: genId('w'), fromCompId: cFrom.id, fromPinId: pFrom.id, toCompId: tx.id, toPinId: 'in0', signal: 0, width: bits });
-        txByNet.set(netKey, tx);
-      }
-      const rx = createComponent('TUNNEL', pinWX(cTo, pTo) - 70, pinWY(cTo, pTo), { bits, tunnelDir: 'in', tunnelTag: tx.tunnelTag });
-      state.components.push(rx);
-      state.wires = state.wires.filter(x => x.id !== w.id);
-      state.wires.push({ id: genId('w'), fromCompId: rx.id, fromPinId: 'out', toCompId: cTo.id, toPinId: pTo.id, signal: 0, width: bits });
-      converted++;
-    }
-    state.selectedIds.clear();
-    state.selectedWireId = null;
-    evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-    refreshConflicts();
-    historyMgr.saveSnapshot();
-    soundFX.playPop(820);
-    showToast(`${converted} cable(s) convertidos en túneles inalámbricos`);
-    markDirty(300);
-    notify();
-  }
 
   function autoTidy(): void {
     const comps = state.components.filter(c => c.type !== 'LABEL');
     if (!comps.length) {
-      showToast('No hay nada que ordenar', 'warn');
+      showToast(msg('No hay nada que ordenar', 'Nothing to arrange'), 'warn');
       return;
     }
     lsLayout(comps, state.wires, 0, 0);
     historyMgr.saveSnapshot();
+    syncWorker();
     centerAndFitView();
     soundFX.playPop(700);
-    showToast('Circuito ordenado automáticamente');
+    showToast(msg('Circuito ordenado automáticamente', 'Circuit auto-arranged'));
   }
 
   function openModal(id: Exclude<ModalId, null>, tab: 'ls' | 'circ' = 'ls'): void {
@@ -1384,6 +1350,10 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
 
   function closeModal(): void {
     if (state.activeModal === null) return;
+    if (state.activeModal === 'confirm-unsaved-modal') {
+      state.pendingUnsavedConfirm = null;
+      state.pendingActionAfterConfirm = null;
+    }
     state.activeModal = null;
     state.exportRequest = null;
     notify();
@@ -1403,8 +1373,10 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     const finalName = sanitizeExportFilename(filename, kind);
 
     if (kind === 'lspro') {
+      const activeProj = projectMgr.getActiveProjectMeta();
       const payload = exportLsProData({
         author: 'Alejandro Arbós Gómez',
+        projectName: activeProj?.name,
         components: state.components,
         wires: state.wires,
         customICs: state.customICs
@@ -1417,13 +1389,13 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       historyMgr.markExported();
-      showToast(`Proyecto guardado (${finalName})`);
+      showToast(msg(`Proyecto guardado (${finalName})`, `Project saved (${finalName})`));
     } else if (kind === 'png') {
       const a = document.createElement('a');
       a.href = mainCanvas.toDataURL('image/png');
       a.download = finalName;
       a.click();
-      showToast(`Captura PNG exportada (${finalName})`);
+      showToast(msg(`Captura PNG exportada (${finalName})`, `PNG snapshot exported (${finalName})`));
     } else {
       const res = exportCircuitToLogisimCirc(state.components, state.wires, 'main');
       const blob = new Blob([res.xml], { type: 'application/xml;charset=utf-8' });
@@ -1433,7 +1405,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       a.download = finalName;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast(`Archivo .circ descargado (${finalName})`);
+      showToast(msg(`Archivo .circ descargado (${finalName})`, `Logisim .circ downloaded (${finalName})`));
     }
 
     state.activeModal = null;
@@ -1447,7 +1419,8 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     notify();
   }
 
-  function loadPresetCircuit(key: string): void {
+  function loadPresetCircuitInternal(key: string): void {
+    state.editStack = [];
     state.presetId = key;
     const built = buildPresetCircuit(key);
     state.components = built.components;
@@ -1458,17 +1431,13 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
 
     if (built.recommendedMultiplier) {
       state.clockMultiplier = built.recommendedMultiplier;
-      const clocks = state.components.filter(c => c.type === 'CLOCK');
-      for (let i = 0; i < 4100; i++) {
-        for (const clk of clocks) clk.internalState.clockOut = 0;
-        solveNetwork(state.components, state.wires, false, state.customICs);
-        evaluateSequentialEdges(state.components);
-        for (const clk of clocks) clk.internalState.clockOut = 1;
-        solveNetwork(state.components, state.wires, false, state.customICs);
-        if (evaluateSequentialEdges(state.components)) {
-          solveNetwork(state.components, state.wires, false, state.customICs);
-        }
-      }
+      simBridge.stepSync(state.components, state.wires, state.customICs, {
+        dt: 0.016,
+        globalClockHz: state.globalClockHz,
+        clockMultiplier: 3000,
+        turboMaxCycles: 4100,
+        eco: false
+      });
     } else if (state.clockMultiplier >= 1000) {
       state.clockMultiplier = 1;
     }
@@ -1476,48 +1445,189 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
     refreshConflicts();
     historyMgr.saveSnapshot(true);
+    syncWorker();
     centerAndFitView();
     markDirty(400);
     notify();
   }
 
+  function loadPresetCircuit(key: string): void {
+    guardUnsavedSwitch(() => {
+      projectMgr.clearActiveProjectBinding();
+      loadPresetCircuitInternal(key);
+    });
+  }
+
   function loadJsonFile(file: File): void {
-    const reader = new FileReader();
-    reader.onload = ev => {
-      try {
-        const text = String(ev.target?.result || '');
-        const parsed = parseCircuitImport(text);
-        const clean = sanitizeCircuitGraph(parsed);
-        if (parsed.components.length > 0 && clean.components.length === 0) {
-          throw new Error('Circuito inválido o componentes desconocidos');
+    guardUnsavedSwitch(() => {
+      const reader = new FileReader();
+      reader.onload = ev => {
+        try {
+          const text = String(ev.target?.result || '');
+          const parsed = parseCircuitImport(text);
+          const clean = sanitizeCircuitGraph(parsed);
+          if (parsed.components.length > 0 && clean.components.length === 0) {
+            throw new Error('Circuito inválido o componentes desconocidos');
+          }
+          state.editStack = [];
+          projectMgr.clearActiveProjectBinding();
+          state.components = clean.components;
+          state.wires = clean.wires;
+          state.customICs = mergeCustomICs(state.customICs, clean.customICs);
+          saveGlobalCustomICs(state.customICs);
+          state.analyzerSamples = [];
+          state.memCompId = null;
+          if (state.activeModal === 'mem-modal') state.activeModal = null;
+          state.selectedIds.clear();
+          state.selectedWireId = null;
+          evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+          refreshConflicts();
+          historyMgr.saveSnapshot(true);
+          syncWorker();
+          centerAndFitView();
+          showToast(
+            parsed.format === 'lspro'
+              ? msg(`Proyecto .lspro (v${parsed.version}) cargado`, `.lspro project (v${parsed.version}) loaded`)
+              : msg('Circuito JSON cargado', 'JSON circuit loaded')
+          );
+          notify();
+        } catch {
+          showToast(
+            msg('No se pudo leer el archivo (.lspro / .json)', 'Could not parse circuit file (.lspro / .json)'),
+            'warn'
+          );
         }
-        state.components = clean.components;
-        state.wires = clean.wires;
-        state.customICs = clean.customICs;
-        state.analyzerSamples = [];
-        state.memCompId = null;
-        if (state.activeModal === 'mem-modal') state.activeModal = null;
-        state.selectedIds.clear();
-        state.selectedWireId = null;
-        evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-        refreshConflicts();
-        historyMgr.saveSnapshot(true);
-        centerAndFitView();
-        showToast(parsed.format === 'lspro' ? `Proyecto .lspro (v${parsed.version}) cargado` : 'Circuito JSON cargado');
-        notify();
-      } catch {
-        showToast('No se pudo leer el archivo (.lspro / .json)', 'warn');
+      };
+      reader.onerror = () => showToast(msg('Error leyendo el archivo', 'Error reading file'), 'warn');
+      reader.readAsText(file);
+    });
+  }
+
+  // Custom IC Global + Internal Editor
+  function enterCustomICEditor(targetId: string, isIcDefId = false): void {
+    commitInlineEditor(true);
+    let icDef: CustomICDef | undefined;
+    let originCompId: string | undefined;
+
+    if (isIcDefId) {
+      icDef = state.customICs.find(d => d.id === targetId);
+    } else {
+      const comp = state.components.find(c => c.id === targetId && c.type === 'CUSTOM_IC');
+      if (!comp) return;
+      originCompId = comp.id;
+      icDef = state.customICs.find(d => d.id === comp.icDefId) || comp.icSnapshot || undefined;
+      if (icDef && !state.customICs.some(d => d.id === icDef!.id)) {
+        state.customICs = [...state.customICs, icDef];
+        saveGlobalCustomICs(state.customICs);
       }
-    };
-    reader.onerror = () => showToast('Error leyendo el archivo', 'warn');
-    reader.readAsText(file);
+    }
+
+    if (!icDef) {
+      showToast(msg('No se encontró la definición interna del IC', 'Could not find Custom IC netlist definition'), 'warn');
+      return;
+    }
+
+    const entered = enterIcEditSession(state.editStack, icDef, {
+      components: state.components,
+      wires: state.wires,
+      presetId: state.presetId,
+      selectedIds: [...state.selectedIds],
+      selectedWireId: state.selectedWireId,
+      view: { x: state.view.x, y: state.view.y, zoom: state.view.zoom },
+      originCompId
+    });
+
+    state.editStack = entered.nextStack;
+    state.components = entered.childComponents;
+    state.wires = entered.childWires;
+    state.selectedIds.clear();
+    state.selectedWireId = null;
+    state.activeModal = null;
+    state.contextMenu = { open: false, x: 0, y: 0, items: [] };
+    evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+    refreshConflicts();
+    historyMgr.saveSnapshot();
+    syncWorker();
+    centerAndFitView();
+    soundFX.playPop(840);
+    showToast(msg(`Editando IC interno: ${icDef.name}`, `Editing internal IC: ${icDef.name}`));
+    notify();
+  }
+
+  function saveAndExitCustomICEditor(): void {
+    commitInlineEditor(true);
+    const res = commitIcEditSession(state.editStack, state.components, state.wires, state.customICs);
+    if (!res.ok) {
+      if (res.reason === 'missing_io') {
+        showToast(
+          msg(
+            'El IC necesita al menos 1 entrada y 1 salida (LED / Sonda / Hex)',
+            'Custom IC requires at least 1 input and 1 output (LED / Probe / Hex)'
+          ),
+          'warn'
+        );
+      }
+      return;
+    }
+
+    state.editStack = res.nextStack;
+    state.customICs = res.customICs;
+    saveGlobalCustomICs(state.customICs);
+    state.components = res.restoredComponents;
+    state.wires = res.restoredWires;
+    state.presetId = res.restoredFrame.parentPresetId;
+    state.selectedIds = new Set(
+      res.restoredFrame.originCompId ? [res.restoredFrame.originCompId] : res.restoredFrame.parentSelectedIds
+    );
+    state.selectedWireId = res.restoredFrame.parentSelectedWireId;
+    state.view.x = res.restoredFrame.parentView.x;
+    state.view.y = res.restoredFrame.parentView.y;
+    state.view.zoom = res.restoredFrame.parentView.zoom;
+    state.view.targetX = null;
+
+    evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+    refreshConflicts();
+    historyMgr.saveSnapshot();
+    syncWorker();
+    soundFX.playPop(920);
+    showToast(
+      msg(
+        `IC "${res.updatedDef.name}" guardado (${res.updatedCount} instancia(s) actualizadas)`,
+        `IC "${res.updatedDef.name}" saved (${res.updatedCount} instance(s) synced)`
+      )
+    );
+    markDirty(300);
+    notify();
+  }
+
+  function discardAndExitCustomICEditor(): void {
+    if (state.editStack.length === 0) return;
+    commitInlineEditor(false);
+    const top = state.editStack[state.editStack.length - 1];
+    state.editStack = state.editStack.slice(0, -1);
+    state.components = top.parentComponents;
+    state.wires = top.parentWires;
+    state.presetId = top.parentPresetId;
+    state.selectedIds = new Set(top.parentSelectedIds);
+    state.selectedWireId = top.parentSelectedWireId;
+    state.view.x = top.parentView.x;
+    state.view.y = top.parentView.y;
+    state.view.zoom = top.parentView.zoom;
+    state.view.targetX = null;
+    evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+    refreshConflicts();
+    syncWorker();
+    soundFX.playClick(false);
+    showToast(msg(`Edición de "${top.icName}" descartada`, `Discarded changes to "${top.icName}"`));
+    markDirty(300);
+    notify();
   }
 
   // Inline editor & context menu
   function openInlineEditor(comp: LogicComponent): void {
     const input = (refs.inlineInput || document.getElementById('inline-edit-input')) as HTMLInputElement | null;
     if (!input) return;
-    const rect = mainCanvas.getBoundingClientRect();
+    const rect = getWrapDims();
     const scr = worldToScreen(comp.x, comp.y);
     state.inlineEditCompId = comp.id;
     input.value = comp.type === 'LABEL' ? comp.noteText || '' : comp.label || '';
@@ -1534,9 +1644,10 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     if (save && state.inlineEditCompId) {
       const comp = state.components.find(c => c.id === state.inlineEditCompId);
       if (comp) {
-        if (comp.type === 'LABEL') comp.noteText = input.value.trim() || 'Nota';
+        if (comp.type === 'LABEL') comp.noteText = input.value.trim() || msg('Nota', 'Note');
         else comp.label = input.value.trim();
         historyMgr.saveSnapshot();
+        syncWorker();
         markDirty(200);
         notify();
       }
@@ -1551,6 +1662,48 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     notify();
   }
 
+  function swapComponentType(compId: string, newType: string): void {
+    const idx = state.components.findIndex(c => c.id === compId);
+    if (idx < 0) return;
+    const old = state.components[idx];
+    if (old.type === 'LABEL' || old.type === 'CUSTOM_IC' || newType === 'CUSTOM_IC') return;
+    const meta = COMPONENT_CATALOG.find(m => m.type === newType);
+    if (!meta) return;
+
+    const swapped = createComponent(newType, old.x, old.y, {
+      bits: meta.scalableBits ? old.bits || meta.defaultBits || 8 : undefined,
+      label: old.label,
+      color: old.color,
+      noAnim: true,
+      customICs: state.customICs
+    });
+    swapped.id = old.id;
+    swapped.rot = old.rot;
+    swapped.flip = old.flip;
+    swapped.probe = old.probe;
+    swapped.groupId = old.groupId;
+    swapped.groupName = old.groupName;
+    syncComponentPins(swapped, state.customICs);
+    state.components[idx] = swapped;
+
+    const validPinIds = new Set(swapped.pins.map(p => p.id));
+    state.wires = state.wires.filter(
+      w =>
+        !((w.toCompId === swapped.id && !validPinIds.has(w.toPinId)) ||
+          (w.fromCompId === swapped.id && !validPinIds.has(w.fromPinId)))
+    );
+
+    evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+    refreshConflicts();
+    historyMgr.saveSnapshot();
+    syncWorker();
+    markDirty(300);
+    highlightNewlyAdded(swapped.id);
+    soundFX.playPop(820);
+    showToast(msg(`Cambiado a ${meta.name}`, `Swapped to ${meta.name}`));
+    notify();
+  }
+
   function showContextMenu(sx: number, sy: number, wPos: { x: number; y: number }): void {
     const compHit = hitTestComponent(wPos);
     const wireHit = compHit ? null : hitTestWire(wPos, 9 / state.view.zoom);
@@ -1561,69 +1714,105 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
         state.selectedIds = new Set([compHit.id]);
         state.selectedWireId = null;
       }
-      items.push({ label: 'Editar etiqueta / texto (F2)', action: () => openInlineEditor(compHit) });
+      if (compHit.type !== 'LABEL' && compHit.type !== 'CUSTOM_IC') {
+        const doc = getComponentDoc(compHit.type, state.language);
+        doc.companions.slice(0, 2).forEach(compType => {
+          const cm = COMPONENT_CATALOG.find(m => m.type === compType);
+          if (cm) {
+            items.push({
+              label: msg(`⇄ Cambiar a ${cm.name}`, `⇄ Swap to ${cm.name}`),
+              action: () => swapComponentType(compHit.id, compType)
+            });
+          }
+        });
+      }
+      if (compHit.type === 'CUSTOM_IC') {
+        items.push({
+          label: msg('✎ Editar circuito interno del IC', '✎ Edit IC internal circuit'),
+          action: () => enterCustomICEditor(compHit.id, false)
+        });
+      }
+      items.push({
+        label: msg('Editar etiqueta / texto (F2)', 'Edit label / text (F2)'),
+        action: () => openInlineEditor(compHit)
+      });
       if (compHit.type === 'RAM_N' || compHit.type === 'ROM_N' || compHit.type === 'DUAL_RAM_N') {
         items.push({
-          label: 'Abrir Editor Hexadecimal',
+          label: msg('Abrir Editor Hexadecimal', 'Open Hex Memory Editor'),
           action: () => {
             state.memCompId = compHit.id;
             openModal('mem-modal');
           }
         });
       }
-      items.push({ label: 'Duplicar selección (Ctrl+D)', action: duplicateSelection });
+      items.push({ label: msg('Duplicar selección (Ctrl+D)', 'Duplicate selection (Ctrl+D)'), action: duplicateSelection });
       if (state.selectedIds.size >= 2) {
-        items.push({ label: '⊞ Agrupar selección (Ctrl+G)', action: () => groupSelection() });
+        items.push({ label: msg('⊞ Agrupar selección (Ctrl+G)', '⊞ Group selection (Ctrl+G)'), action: () => groupSelection() });
       }
       if (compHit.groupId) {
         items.push({
-          label: 'Seleccionar grupo entero',
+          label: msg('Seleccionar grupo entero', 'Select entire group'),
           action: () => {
             state.selectedIds = new Set(state.components.filter(x => x.groupId === compHit.groupId).map(x => x.id));
             markDirty(200);
             notify();
           }
         });
-        items.push({ label: '⊟ Sacar del grupo (Ctrl+Shift+G)', action: ungroupSelection });
+        items.push({ label: msg('⊟ Sacar del grupo (Ctrl+Shift+G)', '⊟ Ungroup (Ctrl+Shift+G)'), action: ungroupSelection });
       }
       if (compHit.type !== 'LABEL') {
-        items.push({ label: 'Rotar 90° (R)', action: () => rotateSelection(1) });
-        items.push({ label: 'Voltear (H)', action: flipSelection });
+        items.push({ label: msg('Rotar 90° (R)', 'Rotate 90° (R)'), action: () => rotateSelection(1) });
+        items.push({ label: msg('Voltear (H)', 'Flip (H)'), action: flipSelection });
         items.push({
-          label: compHit.probe ? 'Quitar del Osciloscopio' : 'Enviar al Osciloscopio',
+          label: compHit.probe
+            ? msg('Quitar del Osciloscopio', 'Remove from Oscilloscope')
+            : msg('Enviar al Osciloscopio', 'Send to Oscilloscope'),
           action: () => {
             compHit.probe = !compHit.probe;
             historyMgr.saveSnapshot();
+            syncWorker();
             markDirty(200);
             notify();
           }
         });
       }
-      items.push({ label: 'Eliminar (Supr)', danger: true, action: deleteSelection });
+      items.push({ label: msg('Eliminar (Supr)', 'Delete (Del)'), danger: true, action: deleteSelection });
     } else if (wireHit) {
       state.selectedIds.clear();
       state.selectedWireId = wireHit.id;
       items.push({
-        label: '↺ Resetear curvatura del cable',
+        label: msg('↺ Resetear curvatura del cable', '↺ Reset wire curve'),
         action: () => {
           wireHit.curveOffset = 0;
           wireHit.waypoints = undefined;
           historyMgr.saveSnapshot();
           markDirty(200);
-          showToast('Trazado del cable reiniciado');
+          showToast(msg('Trazado del cable reiniciado', 'Wire routing reset'));
           notify();
         }
       });
-      items.push({ label: 'Convertir cable en Túnel inalámbrico', action: () => convertWireToTunnel(wireHit.id) });
-      items.push({ label: 'Cambiar estilo Bézier / Ortogonal', action: actions.toggleWireStyle });
-      items.push({ label: 'Eliminar conductor (Supr)', danger: true, action: deleteSelection });
+      items.push({
+        label: msg('Convertir cable en Túnel inalámbrico', 'Convert wire to wireless tunnel'),
+        action: () => convertWireToTunnel(wireHit.id)
+      });
+      items.push({
+        label: msg('Cambiar estilo Bézier / Ortogonal', 'Toggle Bezier / Orthogonal style'),
+        action: actions.toggleWireStyle
+      });
+      items.push({ label: msg('Eliminar conductor (Supr)', 'Delete wire (Del)'), danger: true, action: deleteSelection });
     } else {
-      items.push({ label: 'Centrar y ajustar vista (F)', action: centerAndFitView });
-      items.push({ label: 'Ordenar circuito automáticamente (O)', action: autoTidy });
-      items.push({ label: 'Despejar cables largos → Túneles', action: () => convertLongWiresToTunnels(380) });
-      items.push({ label: 'Limpiar cables huérfanos', action: cleanOrphanWires });
-      items.push({ label: 'Sintetizador Booleano ƒ(x)', action: () => openModal('bool-synth-modal') });
-      items.push({ label: 'Generar Tabla de Verdad', action: openTruthTable });
+      items.push({ label: msg('Centrar y ajustar vista (F)', 'Center and fit view (F)'), action: centerAndFitView });
+      items.push({ label: msg('Ordenar circuito automáticamente (O)', 'Auto-arrange circuit (O)'), action: autoTidy });
+      items.push({
+        label: msg('Despejar cables largos → Túneles', 'Convert long wires → Tunnels'),
+        action: () => convertLongWiresToTunnels(380)
+      });
+      items.push({ label: msg('Limpiar cables huérfanos', 'Clean orphan wires'), action: cleanOrphanWires });
+      items.push({
+        label: msg('Sintetizador Booleano ƒ(x)', 'Boolean Synthesizer ƒ(x)'),
+        action: () => openModal('bool-synth-modal')
+      });
+      items.push({ label: msg('Generar Tabla de Verdad', 'Generate Truth Table'), action: openTruthTable });
     }
 
     state.contextMenu = { open: true, x: sx, y: sy, items };
@@ -1661,6 +1850,21 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
 
   // Actions exposed to React
   const actions: StudioActions = {
+    setLanguage: lang => {
+      state.language = lang === 'en' ? 'en' : 'es';
+      if (typeof document !== 'undefined') document.documentElement.lang = state.language;
+      if (!state.probeHud.active || (!state.hoveredWire && !state.hoveredPin)) {
+        state.probeHud = { ...state.probeHud, targetName: tr('status.probeIdle') };
+      }
+      savePrefs();
+      markDirty(200);
+      showToast(state.language === 'en' ? 'Language switched to English' : 'Idioma cambiado a Español');
+      notify();
+    },
+    toggleLanguage: () => {
+      actions.setLanguage(state.language === 'es' ? 'en' : 'es');
+    },
+
     loadPreset: key => loadPresetCircuit(key),
     toggleSim: () => {
       state.simRunning = !state.simRunning;
@@ -1669,7 +1873,16 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     },
     stepSim: () => {
       state.simRunning = false;
-      stepSimulation(0.05, true);
+      for (const c of state.components) {
+        if (c.type === 'CLOCK') {
+          c.internalState.clockOut = c.internalState.clockOut === 1 ? 0 : 1;
+        }
+      }
+      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+      refreshConflicts();
+      recordAnalyzerSample();
+      syncWorker();
+      markDirty(250);
       soundFX.playClick(true);
       notify();
     },
@@ -1712,11 +1925,15 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     cycleTheme: () => {
       const nxt = nextTheme(state.theme);
       actions.setTheme(nxt);
-      showToast(`Tema: ${nxt === 'cyber' ? 'Cyber Dark' : nxt === 'blueprint' ? 'Blueprint' : 'Clean Lab'}`);
+      showToast(`${msg('Tema', 'Theme')}: ${nxt === 'cyber' ? 'Cyber Dark' : nxt === 'blueprint' ? 'Blueprint' : 'Clean Lab'}`);
     },
     toggleSound: () => {
       soundFX.enabled = !soundFX.enabled;
-      showToast(soundFX.enabled ? 'Sonido WebAudio activado' : 'Sonido silenciado');
+      showToast(
+        soundFX.enabled
+          ? msg('Sonido WebAudio activado', 'WebAudio sound enabled')
+          : msg('Sonido silenciado', 'Sound muted')
+      );
       savePrefs();
       notify();
     },
@@ -1732,7 +1949,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       const a = document.createElement('a');
       const url = URL.createObjectURL(blob);
       a.href = url;
-      a.download = 'tabla_verdad_logicstudio.csv';
+      a.download = 'truth_table_logicstudio.csv';
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
@@ -1744,9 +1961,217 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
       refreshConflicts();
       historyMgr.saveSnapshot();
+      syncWorker();
       soundFX.playClick(true);
-      showToast('Combinación inyectada en el circuito');
+      showToast(msg('Combinación inyectada en el circuito', 'Input combination injected into circuit'));
       markDirty(200);
+      notify();
+    },
+
+    // Projects Manager actions
+    saveActiveProject: customName => {
+      const res = projectMgr.saveProject(
+        projectMgr.getActiveProjectId(),
+        {
+          components: state.components,
+          wires: state.wires,
+          customICs: state.customICs
+        },
+        customName || msg('Proyecto Principal', 'Main Project')
+      );
+      if (!res.ok) {
+        showToast(
+          res.error === 'quota'
+            ? msg('Espacio local lleno: exporta tu circuito a .lspro', 'Local storage full: export your circuit to .lspro')
+            : msg('No se pudo guardar el proyecto', 'Failed to save project'),
+          'warn'
+        );
+        return;
+      }
+      historyMgr.flushNow();
+      soundFX.playPop(820);
+      showToast(msg(`Proyecto "${res.project?.name}" guardado`, `Project "${res.project?.name}" saved`));
+      notify();
+    },
+    createProjectFromCurrent: name => {
+      const res = projectMgr.createProject(name || msg('Nuevo Proyecto', 'New Project'), {
+        components: state.components,
+        wires: state.wires,
+        customICs: state.customICs
+      });
+      if (!res.ok) {
+        showToast(
+          msg('No se pudo crear el proyecto (límite de almacenamiento)', 'Could not create project (storage limit)'),
+          'warn'
+        );
+        return;
+      }
+      soundFX.playPop(860);
+      showToast(msg(`Proyecto "${res.project?.name}" creado`, `Project "${res.project?.name}" created`));
+      notify();
+    },
+    createBlankProject: name => {
+      guardUnsavedSwitch(() => {
+        const cleanName = (name || '').trim() || msg('Nuevo Circuito', 'New Circuit');
+        state.editStack = [];
+        state.components = [];
+        state.wires = [];
+        state.analyzerSamples = [];
+        state.selectedIds.clear();
+        state.selectedWireId = null;
+        const res = projectMgr.createProject(cleanName, {
+          components: [],
+          wires: [],
+          customICs: state.customICs
+        });
+        if (!res.ok) {
+          showToast(msg('No se pudo crear el proyecto', 'Could not create project'), 'warn');
+          return;
+        }
+        historyMgr.reset(serializeCircuitData({ components: [], wires: [], customICs: state.customICs }));
+        syncWorker();
+        centerAndFitView();
+        refreshConflicts();
+        state.activeModal = null;
+        soundFX.playPop(860);
+        showToast(msg(`Proyecto en blanco "${res.project?.name}" abierto`, `Blank project "${res.project?.name}" created`));
+        notify();
+      });
+    },
+    openProject: id => {
+      guardUnsavedSwitch(() => {
+        const loaded = projectMgr.loadProject(id);
+        if (!loaded.ok || !loaded.circuit) {
+          showToast(
+            msg('El proyecto no pudo cargarse o está corrupto', 'Project could not be loaded or is corrupted'),
+            'warn'
+          );
+          return;
+        }
+        state.editStack = [];
+        state.components = loaded.circuit.components;
+        state.wires = loaded.circuit.wires;
+        state.customICs = mergeCustomICs(state.customICs, loaded.circuit.customICs);
+        saveGlobalCustomICs(state.customICs);
+        state.analyzerSamples = [];
+        state.memCompId = null;
+        state.selectedIds.clear();
+        state.selectedWireId = null;
+        evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+        projectMgr.setSavedBaseline({
+          components: state.components,
+          wires: state.wires,
+          customICs: state.customICs
+        });
+        refreshConflicts();
+        historyMgr.saveSnapshot(true);
+        syncWorker();
+        centerAndFitView();
+        state.activeModal = null;
+        soundFX.playPop(780);
+        showToast(msg(`Proyecto "${loaded.meta?.name}" cargado`, `Project "${loaded.meta?.name}" loaded`));
+        notify();
+      });
+    },
+    renameProject: (id, newName) => {
+      const updated = projectMgr.renameProject(id, newName);
+      if (updated) {
+        showToast(msg(`Renombrado a "${updated.name}"`, `Renamed to "${updated.name}"`));
+        notify();
+      }
+    },
+    duplicateProject: id => {
+      const res = projectMgr.duplicateProject(id, msg(' (Copia)', ' (Copy)'));
+      if (res.ok) {
+        showToast(msg(`Duplicado como "${res.project?.name}"`, `Duplicated as "${res.project?.name}"`));
+        notify();
+      }
+    },
+    deleteProject: id => {
+      if (projectMgr.deleteProject(id)) {
+        showToast(msg('Proyecto eliminado', 'Project deleted'));
+        notify();
+      }
+    },
+    exportProjectLsPro: id => {
+      const exp = projectMgr.exportProjectLsPro(id);
+      if (!exp) {
+        showToast(msg('No se pudo exportar el proyecto', 'Failed to export project'), 'warn');
+        return;
+      }
+      const blob = new Blob([exp.payload], { type: 'application/json' });
+      const a = document.createElement('a');
+      const url = URL.createObjectURL(blob);
+      a.href = url;
+      a.download = exp.filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast(msg(`Exportado ${exp.filename}`, `Exported ${exp.filename}`));
+    },
+    dismissRecoveryNotice: () => {
+      state.storageRecoveryNotice = null;
+      notify();
+    },
+    resolveUnsavedConfirm: choice => {
+      const pendingFn = state.pendingActionAfterConfirm;
+      state.pendingUnsavedConfirm = null;
+      state.pendingActionAfterConfirm = null;
+      state.activeModal = null;
+      if (choice === 'save' && pendingFn) {
+        actions.saveActiveProject();
+        pendingFn();
+      } else if (choice === 'discard' && pendingFn) {
+        projectMgr.setSavedBaseline({
+          components: state.components,
+          wires: state.wires,
+          customICs: state.customICs
+        });
+        pendingFn();
+      }
+      notify();
+    },
+
+    // Custom IC Global + Editor actions
+    createCustomIC: rawName => {
+      const built = buildCustomICDefinition(rawName, state.components, state.wires);
+      if (!built.ok) {
+        showToast(
+          msg(
+            'El IC necesita al menos 1 entrada y 1 salida LED/Sonda/Display',
+            'Custom IC needs at least 1 input and 1 LED/Probe/Display output'
+          ),
+          'warn'
+        );
+        return;
+      }
+      state.customICs = [...state.customICs, built.def];
+      saveGlobalCustomICs(state.customICs);
+      historyMgr.saveSnapshot();
+      syncWorker();
+      state.activeModal = null;
+      soundFX.playPop(880);
+      showToast(
+        msg(
+          `Chip "${built.def.name}" guardado en Mis Chips (IC)`,
+          `Chip "${built.def.name}" saved to My Chips (IC)`
+        )
+      );
+      notify();
+    },
+    enterCustomICEditor,
+    saveAndExitCustomICEditor,
+    discardAndExitCustomICEditor,
+    deleteCustomIC: icDefId => {
+      const target = state.customICs.find(d => d.id === icDefId);
+      state.customICs = state.customICs.filter(d => d.id !== icDefId);
+      saveGlobalCustomICs(state.customICs);
+      syncWorker();
+      showToast(
+        msg(
+          `Chip "${target?.name || 'IC'}" eliminado de Mis Chips`,
+          `Chip "${target?.name || 'IC'}" removed from My Chips`
+        )
+      );
       notify();
     },
 
@@ -1767,10 +2192,10 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     },
 
     undo: () => {
-      if (historyMgr.undo()) showToast('Deshecho');
+      if (historyMgr.undo()) showToast(msg('Deshecho', 'Undone'));
     },
     redo: () => {
-      if (historyMgr.redo()) showToast('Rehecho');
+      if (historyMgr.redo()) showToast(msg('Rehecho', 'Redone'));
     },
     toggleGroupFromTopbar: () => {
       if (state.selectedIds.size >= 2) {
@@ -1778,13 +2203,16 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       } else if ([...state.selectedIds].some(id => state.components.find(c => c.id === id)?.groupId)) {
         ungroupSelection();
       } else {
-        showToast('Selecciona 2 o más componentes para agruparlos (Ctrl+G)', 'warn');
+        showToast(
+          msg('Selecciona 2 o más componentes para agruparlos (Ctrl+G)', 'Select 2+ components to group (Ctrl+G)'),
+          'warn'
+        );
       }
     },
     openFileImport: loadJsonFile,
     requestClearCanvas: () => {
       if (state.components.length === 0 && state.wires.length === 0) {
-        showToast('El lienzo ya está vacío', 'warn');
+        showToast(msg('El lienzo ya está vacío', 'Canvas is already empty'), 'warn');
         return;
       }
       openModal('confirm-clear-modal');
@@ -1797,15 +2225,16 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       state.selectedWireId = null;
       refreshConflicts();
       historyMgr.saveSnapshot();
+      syncWorker();
       state.activeModal = null;
       markDirty(250);
-      showToast('Lienzo limpiado');
+      showToast(msg('Lienzo limpiado', 'Canvas cleared'));
       notify();
     },
 
     setLibraryHidden: hidden => {
       state.libHidden = hidden;
-      if (!hidden && typeof window !== 'undefined' && window.innerWidth <= 720) {
+      if (!hidden && isNowCompact()) {
         state.selectedIds.clear();
         state.selectedWireId = null;
       }
@@ -1846,17 +2275,17 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     setDefaultBitWidth: bits => {
       SETTINGS.defaultBitWidth = bits;
       savePrefs();
-      showToast(`Ancho predeterminado: ${bits} bits`);
+      showToast(msg(`Ancho predeterminado: ${bits} bits`, `Default width: ${bits} bits`));
       notify();
     },
     addComponentFromLibrary,
 
     zoomIn: () => {
-      const wrap = canvasWrap.getBoundingClientRect();
+      const wrap = getWrapDims();
       interaction.applyZoomAtScreen(wrap.width / 2, wrap.height / 2, 1.2);
     },
     zoomOut: () => {
-      const wrap = canvasWrap.getBoundingClientRect();
+      const wrap = getWrapDims();
       interaction.applyZoomAtScreen(wrap.width / 2, wrap.height / 2, 1 / 1.2);
     },
     zoomFit: centerAndFitView,
@@ -1872,87 +2301,66 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       state.selectedWireId = null;
       refreshConflicts();
       historyMgr.saveSnapshot();
+      syncWorker();
       centerAndFitView();
       state.activeModal = null;
       markDirty(300);
-      showToast('Circuito sintetizado automáticamente');
+      showToast(msg('Circuito sintetizado automáticamente', 'Circuit synthesized automatically'));
       notify();
     },
-    createCustomIC: rawName => {
-      const name = (rawName || 'CHIP_IC').trim().toUpperCase().slice(0, 14) || 'CHIP_IC';
-      const inputs = state.components.filter(c => ['SWITCH', 'BUTTON', 'HIGH', 'LOW', 'CONST_N'].includes(c.type));
-      const outputs = state.components.filter(c => ['LED', 'PROBE', 'HEX_DISPLAY_N'].includes(c.type));
-      if (inputs.length === 0 || outputs.length === 0) {
-        showToast('El IC necesita al menos 1 entrada y 1 salida LED/Sonda/Display', 'warn');
-        return;
-      }
-      const netCopy = deserializeCircuitData<{ components: LogicComponent[]; wires: Wire[] }>(
-        serializeCircuitData({ components: state.components, wires: state.wires }, false)
-      );
-      const def: CustomICDef = {
-        id: genId('ic'),
-        name,
-        inputs: inputs.map((c, i) => ({ compId: c.id, name: c.label || `I${i}`, width: c.bits || 1 })),
-        outputs: outputs.map((c, i) => ({
-          compId: c.id,
-          pinId: c.type === 'HEX_DISPLAY_N' ? 'd' : 'in0',
-          name: c.label || `O${i}`,
-          width: c.bits || 1
-        })),
-        netlist: netCopy
-      };
-      state.customICs.push(def);
-      state.activeModal = null;
-      soundFX.playPop(880);
-      showToast(`Chip "${name}" guardado en Mis Chips (IC)`);
-      notify();
-    },
-    getCommandPaletteEntries: (): CommandPaletteEntry[] => [
-      { id: 'act-learn', tag: 'ACCIÓN', label: 'Abrir Modo Aprendizaje desde 0', run: () => openModal('learn-modal') },
-      { id: 'act-group', tag: 'ACCIÓN', label: 'Agrupar componentes seleccionados (Ctrl+G)', run: () => groupSelection() },
-      { id: 'act-ungroup', tag: 'ACCIÓN', label: 'Desagrupar componentes seleccionados (Ctrl+Shift+G)', run: ungroupSelection },
-      { id: 'act-bool', tag: 'ACCIÓN', label: 'Sintetizador Booleano ƒ(x)', run: () => openModal('bool-synth-modal') },
-      { id: 'act-tt', tag: 'ACCIÓN', label: 'Generar Tabla de Verdad Automática', run: openTruthTable },
-      { id: 'act-ic', tag: 'ACCIÓN', label: 'Empaquetar Circuito como Chip IC', run: () => openModal('custom-ic-modal') },
-      { id: 'act-fit', tag: 'ACCIÓN', label: 'Centrar y Ajustar Vista (F)', run: centerAndFitView },
-      { id: 'act-wirevis', tag: 'ACCIÓN', label: 'Alternar Visibilidad de Cables (Todos / Activos / Foco)', run: actions.cycleWireVisibility },
-      { id: 'act-tunnels', tag: 'ACCIÓN', label: 'Despejar cables largos → Túneles inalámbricos (>380px)', run: () => convertLongWiresToTunnels(380) },
-      { id: 'act-circ', tag: 'ACCIÓN', label: 'Exportar circuito actual a Logisim-evolution (.circ)', run: () => openModal('script-modal', 'circ') },
-      { id: 'act-png', tag: 'ACCIÓN', label: 'Exportar Captura PNG', run: () => openExportModal('png') },
-      { id: 'act-script', tag: 'ACCIÓN', label: 'Abrir editor LogicScript (circuito actual + Logisim)', run: () => openModal('script-modal', 'ls') },
-      { id: 'act-chal', tag: 'ACCIÓN', label: 'Abrir Modo Ejercicios (Retos)', run: () => openModal('challenges-modal') },
-      { id: 'act-tidy', tag: 'ACCIÓN', label: 'Ordenar circuito automáticamente (O)', run: autoTidy },
-      { id: 'act-settings', tag: 'ACCIÓN', label: 'Ajustes (trackpad, doble clic, osciloscopio, cables…)', run: () => openModal('settings-modal') },
-      { id: 'act-shortcuts', tag: 'ACCIÓN', label: 'Atajos de teclado (?)', run: () => openModal('shortcuts-modal') },
-      ...state.components
-        .filter(c => c.label)
-        .map(c => ({
-          id: `comp-${c.id}`,
-          tag: 'EN LIENZO',
-          label: `Ir a "${c.label}" (${c.type})`,
+    getCommandPaletteEntries: (): CommandPaletteEntry[] => {
+      const actTag = msg('ACCIÓN', 'ACTION');
+      const canvasTag = msg('EN LIENZO', 'ON CANVAS');
+      const compTag = msg('COMPONENTE', 'COMPONENT');
+      return [
+        { id: 'act-proj', tag: actTag, label: msg('Abrir Gestor de Proyectos locales', 'Open Local Project Manager'), run: () => openModal('projects-modal') },
+        { id: 'act-learn', tag: actTag, label: msg('Abrir Modo Aprendizaje desde 0', 'Open Academy Mode from zero'), run: () => openModal('learn-modal') },
+        { id: 'act-group', tag: actTag, label: msg('Agrupar componentes seleccionados (Ctrl+G)', 'Group selected components (Ctrl+G)'), run: () => groupSelection() },
+        { id: 'act-ungroup', tag: actTag, label: msg('Desagrupar componentes seleccionados (Ctrl+Shift+G)', 'Ungroup selected components (Ctrl+Shift+G)'), run: ungroupSelection },
+        { id: 'act-bool', tag: actTag, label: msg('Sintetizador Booleano ƒ(x)', 'Boolean Synthesizer ƒ(x)'), run: () => openModal('bool-synth-modal') },
+        { id: 'act-tt', tag: actTag, label: msg('Generar Tabla de Verdad Automática', 'Generate Automatic Truth Table'), run: openTruthTable },
+        { id: 'act-ic', tag: actTag, label: msg('Empaquetar Circuito como Chip IC', 'Package Circuit as Custom IC'), run: () => openModal('custom-ic-modal') },
+        { id: 'act-fit', tag: actTag, label: msg('Centrar y Ajustar Vista (F)', 'Center & Fit View (F)'), run: centerAndFitView },
+        { id: 'act-wirevis', tag: actTag, label: msg('Alternar Visibilidad de Cables (Todos / Activos / Foco)', 'Cycle Wire Visibility (All / Active / Focus)'), run: actions.cycleWireVisibility },
+        { id: 'act-tunnels', tag: actTag, label: msg('Despejar cables largos → Túneles inalámbricos (>380px)', 'Convert long wires → Wireless Tunnels (>380px)'), run: () => convertLongWiresToTunnels(380) },
+        { id: 'act-circ', tag: actTag, label: msg('Exportar circuito actual a Logisim-evolution (.circ)', 'Export circuit to Logisim-evolution (.circ)'), run: () => openModal('script-modal', 'circ') },
+        { id: 'act-png', tag: actTag, label: msg('Exportar Captura PNG', 'Export PNG Snapshot'), run: () => openExportModal('png') },
+        { id: 'act-script', tag: actTag, label: msg('Abrir editor LogicScript (circuito actual + Logisim)', 'Open LogicScript editor (circuit + Logisim)'), run: () => openModal('script-modal', 'ls') },
+        { id: 'act-chal', tag: actTag, label: msg('Abrir Modo Ejercicios (Retos)', 'Open Challenges Mode'), run: () => openModal('challenges-modal') },
+        { id: 'act-tidy', tag: actTag, label: msg('Ordenar circuito automáticamente (O)', 'Auto-arrange circuit (O)'), run: autoTidy },
+        { id: 'act-lang', tag: actTag, label: msg('Cambiar idioma (Español / Inglés)', 'Switch Language (English / Spanish)'), run: actions.toggleLanguage },
+        { id: 'act-settings', tag: actTag, label: msg('Ajustes (trackpad, doble clic, osciloscopio, cables…)', 'Settings (trackpad, double-click, oscilloscope, wires…)'), run: () => openModal('settings-modal') },
+        { id: 'act-shortcuts', tag: actTag, label: msg('Atajos de teclado (?)', 'Keyboard shortcuts (?)'), run: () => openModal('shortcuts-modal') },
+        ...state.components
+          .filter(c => c.label)
+          .map(c => ({
+            id: `comp-${c.id}`,
+            tag: canvasTag,
+            label: `${msg('Ir a', 'Jump to')} "${c.label}" (${c.type})`,
+            run: () => {
+              const wrap = getWrapDims();
+              state.selectedIds = new Set([c.id]);
+              state.selectedWireId = null;
+              state.view.targetZoom = Math.max(0.85, state.view.zoom);
+              state.view.targetX = wrap.width / 2 - c.x * state.view.targetZoom;
+              state.view.targetY = wrap.height / 2 - c.y * state.view.targetZoom;
+              highlightNewlyAdded(c.id);
+              markDirty(300);
+              notify();
+            }
+          })),
+        ...COMPONENT_CATALOG.map(c => ({
+          id: `cat-${c.type}`,
+          tag: compTag,
+          label: `${msg('Añadir', 'Add')} ${c.name} [${c.type}] (${c.badge})`,
           run: () => {
-            const wrap = canvasWrap.getBoundingClientRect();
-            state.selectedIds = new Set([c.id]);
-            state.selectedWireId = null;
-            state.view.targetZoom = Math.max(0.85, state.view.zoom);
-            state.view.targetX = wrap.width / 2 - c.x * state.view.targetZoom;
-            state.view.targetY = wrap.height / 2 - c.y * state.view.targetZoom;
-            highlightNewlyAdded(c.id);
-            markDirty(300);
-            notify();
+            const wrap = getWrapDims();
+            const cw = screenToWorld(wrap.width / 2, wrap.height / 2);
+            addComponentToCanvas(c.type, cw.x, cw.y, { highlight: true });
           }
-        })),
-      ...COMPONENT_CATALOG.map(c => ({
-        id: `cat-${c.type}`,
-        tag: 'COMPONENTE',
-        label: `Añadir ${c.name} [${c.type}] (${c.badge})`,
-        run: () => {
-          const wrap = canvasWrap.getBoundingClientRect();
-          const cw = screenToWorld(wrap.width / 2, wrap.height / 2);
-          addComponentToCanvas(c.type, cw.x, cw.y, { highlight: true });
-        }
-      }))
-    ],
+        }))
+      ];
+    },
 
     selectChallenge: id => challengesMgr.selectChallenge(id),
     prepareChallenge: () => challengesMgr.prepareCanvas(),
@@ -1978,10 +2386,11 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
         state.selectedWireId = null;
         refreshConflicts();
         historyMgr.saveSnapshot();
+        syncWorker();
         centerAndFitView();
         soundFX.playPop(820);
         markDirty(350);
-        showToast(`Construido: ${res.comps} componentes`);
+        showToast(msg(`Construido: ${res.comps} componentes`, `Built: ${res.comps} components`));
         try {
           localStorage.setItem(SCRIPT_KEY, code);
         } catch {
@@ -1994,7 +2403,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     transcribeCircuitToScript: () => exportCircuitToLogicScript(state.components, state.wires),
     transcribeCircuitToLogisim: () => exportCircuitToLogisimCirc(state.components, state.wires, 'main'),
 
-    applyPerfProfile: prof => {
+    applyPerfProfile: (prof: PerfProfile) => {
       SETTINGS.perfProfile = prof;
       if (prof === 'high') {
         SETTINGS.quality = 'high';
@@ -2038,13 +2447,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       savePrefs();
       state.analyzerDirty = true;
       markDirty(300);
-      const labels: Record<PerfProfile, string> = {
-        high: 'Alta Calidad',
-        balanced: 'Balanceado',
-        eco: 'Portátil Eco',
-        potato: 'Ultra Ligero (Máx. ahorro)'
-      };
-      showToast(`Perfil aplicado: ${labels[prof]}`);
+      showToast(`${msg('Perfil aplicado', 'Profile applied')}: ${translatePerfProfile(prof, state.language)}`);
       notify();
     },
     updateSettings: patch => {
@@ -2069,7 +2472,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       applyVisualSettings();
       savePrefs();
       markDirty(300);
-      showToast('Ajustes restablecidos');
+      showToast(msg('Ajustes restablecidos', 'Settings reset to defaults'));
       notify();
     },
     autoTidy,
@@ -2097,6 +2500,9 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
         refreshConflicts();
       }
       if (opts?.saveHistory) historyMgr.saveSnapshot();
+      if (opts?.evaluate || opts?.saveHistory || opts?.updatePinsForCompId) {
+        syncWorker();
+      }
       markDirty(250);
       notify();
     },
@@ -2131,8 +2537,9 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
       refreshConflicts();
       historyMgr.saveSnapshot();
+      syncWorker();
       markDirty(250);
-      showToast('Estado interno reiniciado');
+      showToast(msg('Estado interno reiniciado', 'Component state reset'));
       notify();
     },
     openMemoryEditor: compId => {
@@ -2143,9 +2550,68 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       const comp = state.components.find(c => c.id === compId);
       if (!comp) return;
       const snippet = exportCircuitToLogicScript([comp], []);
-      void copyText(snippet, 'Snippet LogicScript del chip copiado');
+      void copyText(snippet, msg('Snippet LogicScript del chip copiado', 'LogicScript chip snippet copied'));
     },
     showToast,
+
+    setTouchTool: tool => {
+      state.touchTool = tool;
+      state.wiringFrom = null;
+      state.wireLocked = false;
+      if (state.mode === 'WIRING') state.mode = 'IDLE';
+      mainCanvas.style.cursor = tool === 'pan' ? 'grab' : 'default';
+      markDirty(150);
+      notify();
+    },
+    cancelWiring: () => {
+      state.mode = 'IDLE';
+      state.wiringFrom = null;
+      state.wireLocked = false;
+      state.snapPin = null;
+      markDirty(150);
+      notify();
+    },
+    wireSwitchesToBusPacker: compId => {
+      const comp = state.components.find(c => c.id === compId && c.type === 'BITS_TO_BUS');
+      if (!comp) return;
+      const n = Math.max(2, Math.min(64, comp.bits || 8));
+      const baseX = comp.x - 160;
+      for (let i = 0; i < n; i++) {
+        const pinId = `in${i}`;
+        const pin = comp.pins.find(p => p.id === pinId);
+        if (!pin) continue;
+        // Remove existing wire connected to this input pin before creating fresh switch wire
+        state.wires = state.wires.filter(w => !(w.toCompId === comp.id && w.toPinId === pinId));
+        const sw = createComponent('SWITCH', baseX, pinWY(comp, pin), {
+          label: `B${i}`,
+          noAnim: true,
+          customICs: state.customICs
+        });
+        state.components.push(sw);
+        state.wires.push({
+          id: genId('w'),
+          fromCompId: sw.id,
+          fromPinId: 'out',
+          toCompId: comp.id,
+          toPinId: pinId,
+          signal: 0,
+          width: 1
+        });
+      }
+      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+      refreshConflicts();
+      historyMgr.saveSnapshot();
+      syncWorker();
+      soundFX.playPop(880);
+      markDirty(350);
+      showToast(
+        msg(
+          `${n} interruptores de 1b conectados a ${comp.label || 'BITS→BUS'}`,
+          `${n} 1b switches wired to ${comp.label || 'BITS→BUS'}`
+        )
+      );
+      notify();
+    },
 
     hideContextMenu,
     setOnboardingStep: step => {
@@ -2166,100 +2632,30 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       state.onboardingStep = 0;
       notify();
     },
+    swapComponentType,
     getLibThumb
   };
 
-  // Simulation loop
-  function stepSimulation(dt: number, forceManualPulse = false): boolean {
-    if (!state.simRunning && !forceManualPulse) return false;
-
-    if (forceManualPulse) {
-      for (const c of state.components) {
-        if (c.type === 'CLOCK') {
-          c.internalState.clockOut = c.internalState.clockOut === 1 ? 0 : 1;
-        }
-      }
-      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
-      refreshConflicts();
-      recordAnalyzerSample();
-      markDirty(250);
-      return true;
-    }
-
-    const eco = isEcoMode();
-    const mult = state.clockMultiplier || 1;
+  // Simulation loop (delegates continuous/TURBO execution to Web Worker via SimulationBridge)
+  function stepSimulation(dt: number): boolean {
+    if (!state.simRunning) return false;
     state.simTime += dt;
-    let simChanged = false;
 
-    if (mult >= 1000) {
-      const clocks = state.components.filter(c => c.type === 'CLOCK');
-      const hasRaster = state.components.some(
-        c => c.type === 'RAYCAST_CORE' || c.type === 'VGA_SCREEN' || c.type === 'ANIM32_GPU'
-      );
-      const maxCyc = Math.max(64, SETTINGS.turboMaxCycles ?? (hasRaster ? 512 : 256));
-      const targetCycles = eco ? Math.min(maxCyc, hasRaster ? 256 : 128) : maxCyc;
-      const budgetMs = SETTINGS.perfProfile === 'potato' ? 3 : eco ? 4 : 8;
-      const t0 = performance.now();
-      for (let i = 0; i < targetCycles; i++) {
-        for (const clk of clocks) clk.internalState.clockOut = 0;
-        solveNetwork(state.components, state.wires, false, state.customICs);
-        evaluateSequentialEdges(state.components);
+    const simChanged = simBridge.tick(state.components, state.wires, state.customICs, {
+      dt,
+      globalClockHz: state.globalClockHz,
+      clockMultiplier: state.clockMultiplier || 1,
+      turboMaxCycles: SETTINGS.turboMaxCycles ?? 512,
+      eco: isEcoMode()
+    });
 
-        for (const clk of clocks) clk.internalState.clockOut = 1;
-        solveNetwork(state.components, state.wires, false, state.customICs);
-        if (evaluateSequentialEdges(state.components)) {
-          solveNetwork(state.components, state.wires, false, state.customICs);
-        }
-        if ((i & 31) === 31 && performance.now() - t0 > budgetMs) break;
-      }
-      simChanged = clocks.length > 0;
-      if (simChanged) markDirty(120);
-    } else if (mult > 1) {
-      const subDt = dt / mult;
-      for (let i = 0; i < mult; i++) {
-        if (advanceClocks(state.components, subDt, state.globalClockHz)) simChanged = true;
-        solveNetwork(state.components, state.wires, false, state.customICs);
-        if (evaluateSequentialEdges(state.components)) {
-          simChanged = true;
-          solveNetwork(state.components, state.wires, false, state.customICs);
-        }
-      }
-      if (simChanged) markDirty(120);
-    } else {
-      simChanged = evaluateCircuitDeterministic(state.components, state.wires, dt, state.globalClockHz, state.customICs);
-    }
-
-    for (const c of state.components) {
-      if (c.type === 'BUZZER' && c.pinValues.in0 === 1) {
-        soundFX.playBuzzer(c.buzzerHz || 440);
-      } else if (c.type === 'TONE_GEN' && bit(c.pinValues.gate) === 1) {
-        const hz = Number(toUintN(c.pinValues.freq, 12));
-        if (hz >= 20) {
-          const waves: OscillatorType[] = ['square', 'sawtooth', 'triangle', 'sine'];
-          const wIdx = Number(toUintN(c.pinValues.wave, 2)) & 3;
-          soundFX.playBuzzer(hz, waves[wIdx]);
-        }
-      }
-    }
-
-    state.oscillationTickTimer += dt;
-    if (state.oscillationTickTimer >= 0.08) {
-      state.oscillationTickTimer = 0;
-      const hasOsc = state.components.some(c => c.unstable);
-      if (hasOsc) {
-        for (const c of state.components) {
-          if (c.unstable && c.type === 'NOT') {
-            c.pinValues.out = c.pinValues.out === 1 ? 0 : 1;
-          }
-        }
-        solveNetwork(state.components, state.wires, false, state.customICs);
-        simChanged = true;
-      }
+    if (simChanged && (state.clockMultiplier >= 10 || state.simRunning)) {
+      markDirty(120);
     }
 
     updateProbeStats(dt);
     state.analyzerTimer += dt;
-    const analyzerInterval = eco ? 0.12 : 0.045;
+    const analyzerInterval = isEcoMode() ? 0.12 : 0.045;
     if (state.analyzerTimer >= analyzerInterval) {
       state.analyzerTimer = 0;
       if (!state.analyzerPaused && state.analyzerOpen) recordAnalyzerSample();
@@ -2292,6 +2688,12 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
 
   function renderMinimap(viewW: number, viewH: number): void {
     if (!SETTINGS.showMinimap) return;
+    const sig = `${state.theme}|${state.components.length}|${state.selectedIds.size}|${Math.round(
+      state.view.x
+    )}|${Math.round(state.view.y)}|${Math.round(state.view.zoom * 100)}|${viewW}x${viewH}|${state.mode}`;
+    if (sig === RS.lastMiniSig && state.mode === 'IDLE') return;
+    RS.lastMiniSig = sig;
+
     const ctx = minimapCtx;
     const mw = minimapCanvas.width;
     const mh = minimapCanvas.height;
@@ -2339,42 +2741,26 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     );
   }
 
-  function syncCanvasBounds(): void {
-    const rect = canvasWrap.getBoundingClientRect();
-    const cw = Math.round(canvasWrap.clientWidth || rect.width);
-    const ch = Math.round(canvasWrap.clientHeight || rect.height);
-    if (cw > 0 && ch > 0 && (cw !== RS.w || ch !== RS.h)) {
-      RS.w = cw;
-      RS.h = ch;
-    }
-  }
-
   function renderMainCanvas(): void {
-    if (!RS.ro) {
-      syncCanvasBounds();
-      if (window.ResizeObserver) {
-        RS.ro = new ResizeObserver(() => {
-          syncCanvasBounds();
-          markDirty(250);
-        });
-        RS.ro.observe(canvasWrap);
-      } else {
-        RS.ro = true;
-      }
-    } else {
-      syncCanvasBounds();
-    }
-    const W = RS.w;
-    const H = RS.h;
+    const dims = getWrapDims();
+    const W = dims.width;
+    const H = dims.height;
     if (W <= 0 || H <= 0) return;
 
     const now = performance.now();
     const eco = isEcoMode();
+    const touchCompact = isNowCompact() || isCoarsePointer();
     const q = SETTINGS.quality;
-    const fast = eco || q === 'low' || now - FX.lastInteract < 140 || state.mode === 'PANNING' || state.view.targetX !== null;
-    const glow = eco ? false : q === 'high' ? true : q === 'low' ? false : !(FX.degraded || fast);
-    const lowRes = eco || q === 'low' || (q === 'auto' && FX.degraded && FX.ema > 40);
-    const dpr = Math.min(window.devicePixelRatio || 1, eco ? 1 : lowRes ? 1.25 : 2);
+    const fast =
+      eco ||
+      q === 'low' ||
+      touchCompact ||
+      now - FX.lastInteract < 140 ||
+      state.mode === 'PANNING' ||
+      state.view.targetX !== null;
+    const glow = eco ? false : q === 'high' && !touchCompact ? true : q === 'low' || touchCompact ? false : !(FX.degraded || fast);
+    const lowRes = eco || q === 'low' || touchCompact || (q === 'auto' && FX.degraded && FX.ema > 40);
+    const dpr = computeCanvasDpr(window.devicePixelRatio || 1, eco, lowRes, touchCompact);
     const bw = Math.floor(W * dpr);
     const bh = Math.floor(H * dpr);
     if (mainCanvas.width !== bw || mainCanvas.height !== bh) {
@@ -2518,10 +2904,17 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       ctx.fillStyle = th.subText;
       ctx.globalAlpha = 0.72;
       ctx.font = '700 13px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Lienzo vacío', W / 2, H / 2 - 12);
+      ctx.fillText(msg('Lienzo vacío', 'Empty Canvas'), W / 2, H / 2 - 12);
       ctx.globalAlpha = 0.56;
       ctx.font = '500 11.5px system-ui, -apple-system, sans-serif';
-      ctx.fillText('Arrastra componentes desde la izquierda, pulsa Ctrl+K o abre </> Script', W / 2, H / 2 + 10);
+      ctx.fillText(
+        msg(
+          'Arrastra componentes desde la izquierda, pulsa Ctrl+K o abre </> Script',
+          'Drag components from the left library, press Ctrl+K or open </> Script'
+        ),
+        W / 2,
+        H / 2 + 10
+      );
       ctx.restore();
     }
     if (now - RS.miniAt > (eco ? 450 : 110)) {
@@ -2534,21 +2927,22 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     if (!state.analyzerOpen) return;
     const wrap = analyzerCanvas.parentElement;
     if (!wrap) return;
-    const rect = wrap.getBoundingClientRect();
+    if (RS.aw <= 0 || RS.ah <= 0) syncCanvasBounds();
+    const W = RS.aw || wrap.clientWidth || 600;
+    const H = RS.ah || wrap.clientHeight || 110;
+    if (W <= 0 || H <= 0) return;
     const dpr = isEcoMode() ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
     if (
-      analyzerCanvas.width !== Math.floor(rect.width * dpr) ||
-      analyzerCanvas.height !== Math.floor(rect.height * dpr)
+      analyzerCanvas.width !== Math.floor(W * dpr) ||
+      analyzerCanvas.height !== Math.floor(H * dpr)
     ) {
-      analyzerCanvas.width = Math.floor(rect.width * dpr);
-      analyzerCanvas.height = Math.floor(rect.height * dpr);
+      analyzerCanvas.width = Math.floor(W * dpr);
+      analyzerCanvas.height = Math.floor(H * dpr);
     }
 
     const ctx = analyzerCtx;
     ctx.save();
     ctx.scale(dpr, dpr);
-    const W = rect.width;
-    const H = rect.height;
     const th = CANVAS_THEMES[state.theme];
 
     ctx.fillStyle = th.bg;
@@ -2566,7 +2960,10 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(
-        'Añade un Reloj, Interruptor, LED o Nodo Sonda para visualizar las ondas digitales en tiempo real',
+        msg(
+          'Añade un Reloj, Interruptor, LED o Nodo Sonda para visualizar las ondas digitales en tiempo real',
+          'Add a Clock, Switch, LED or Probe node to view digital waveforms in real time'
+        ),
         W / 2,
         H / 2
       );
@@ -2633,6 +3030,8 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     canvasWrap,
     minimapCanvas,
     inlineInput: refs.inlineInput,
+    getCanvasClientRect: getWrapDims,
+    getWrapSize: getWrapDims,
     hasOpenModal: () => state.activeModal !== null,
     closeAllModals: closeModal,
     screenToWorld,
@@ -2645,6 +3044,36 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     evaluateDeterministic: () => {
       evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
       refreshConflicts();
+    },
+    onInputChanged: comp => {
+      simBridge.pushInputPatch(comp, state.globalClockHz);
+    },
+    onEnterCustomIC: comp => {
+      enterCustomICEditor(comp.id, false);
+    },
+    onTouchToolChange: () => notify(),
+    eraseTargetAt: (compHit, wireHit, pinHit) => {
+      if (pinHit) {
+        disconnectPinWires(pinHit.comp.id, pinHit.pinId);
+        return;
+      }
+      if (wireHit) {
+        state.wires = state.wires.filter(w => w.id !== wireHit.id);
+        if (state.selectedWireId === wireHit.id) state.selectedWireId = null;
+        evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+        refreshConflicts();
+        historyMgr.saveSnapshot();
+        syncWorker();
+        soundFX.playClick(false);
+        markDirty(250);
+        notify();
+        return;
+      }
+      if (compHit) {
+        state.selectedIds = new Set([compHit.id]);
+        state.selectedWireId = null;
+        deleteSelection();
+      }
     },
     saveHistorySnapshot: () => historyMgr.saveSnapshot(),
     syncSelectionUI: () => notify(),
@@ -2687,6 +3116,7 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
       refreshConflicts();
       historyMgr.saveSnapshot();
+      syncWorker();
       notify();
     }
   });
@@ -2710,21 +3140,36 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       if (prefs.settings) Object.assign(SETTINGS, prefs.settings);
       if (prefs.hz) state.globalClockHz = Number(prefs.hz) || 2.0;
       if (prefs.clockMultiplier) state.clockMultiplier = Number(prefs.clockMultiplier) || 1;
+      if ((prefs.language === 'es' || prefs.language === 'en') && !localStorage.getItem(LANG_KEY)) {
+        state.language = prefs.language;
+        document.documentElement.lang = state.language;
+      }
     }
   } catch {
     // ignore corrupt prefs
   }
   if (!loadedPrefs) {
     const devMem = (navigator as { deviceMemory?: number }).deviceMemory;
-    if (typeof devMem === 'number' && devMem <= 2) {
+    const hwCores = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 8;
+    if ((typeof devMem === 'number' && devMem <= 4) || hwCores <= 2) {
+      SETTINGS.perfProfile = 'eco';
       SETTINGS.ecoMode = true;
+      SETTINGS.quality = 'eco';
+      SETTINGS.fpsCap = 30;
+      SETTINGS.particles = false;
+      SETTINGS.showWireLabels = false;
     }
   }
 
-  state.analyzerOpen = SETTINGS.openAnalyzerOnStart;
+  state.analyzerOpen = isNowCompact() ? false : SETTINGS.openAnalyzerOnStart;
+  if (isNowCompact()) {
+    state.libHidden = true;
+  }
   applyVisualSettings();
-  loadPresetCircuit('demo');
+  loadPresetCircuitInternal('demo');
 
+  // Restore autosave OR active project with corruption recovery
+  let restoredSession = false;
   try {
     const saved = readStorageWithFallback(AUTOSAVE_KEY, LEGACY_AUTOSAVE_KEY);
     if (saved) {
@@ -2736,16 +3181,54 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Array.isArray(parsed.components) && parsed.components.length > 0) {
         const clean = sanitizeCircuitGraph(parsed);
         if (clean.components.length > 0) {
+          clean.customICs = mergeCustomICs(state.customICs, clean.customICs);
+          saveGlobalCustomICs(clean.customICs);
           const cleanSnap = serializeCircuitData(clean);
           historyMgr.reset(cleanSnap);
           historyMgr.restoreSnapshot(cleanSnap);
+          if (projectMgr.getActiveProjectId()) {
+            const loadedMeta = projectMgr.loadProject(projectMgr.getActiveProjectId()!);
+            if (loadedMeta.ok && loadedMeta.circuit) {
+              projectMgr.setSavedBaseline(loadedMeta.circuit);
+            }
+          }
           centerAndFitView();
-          showToast('Sesión anterior restaurada');
+          restoredSession = true;
+          showToast(msg('Sesión anterior restaurada', 'Previous session restored'));
         }
       }
     }
   } catch {
-    // ignore corrupt autosave
+    state.storageRecoveryNotice = msg(
+      'El autoguardado anterior estaba dañado y fue omitido de forma segura.',
+      'Previous local autosave was corrupted and safely skipped.'
+    );
+  }
+
+  if (!restoredSession && projectMgr.getActiveProjectId()) {
+    const activeLoaded = projectMgr.loadProject(projectMgr.getActiveProjectId()!);
+    if (activeLoaded.ok && activeLoaded.circuit) {
+      state.components = activeLoaded.circuit.components;
+      state.wires = activeLoaded.circuit.wires;
+      state.customICs = mergeCustomICs(state.customICs, activeLoaded.circuit.customICs);
+      evaluateCircuitDeterministic(state.components, state.wires, 0, state.globalClockHz, state.customICs);
+      projectMgr.setSavedBaseline({
+        components: state.components,
+        wires: state.wires,
+        customICs: state.customICs
+      });
+      refreshConflicts();
+      historyMgr.saveSnapshot(true);
+      syncWorker();
+      centerAndFitView();
+      showToast(msg(`Proyecto "${activeLoaded.meta?.name}" restaurado`, `Project "${activeLoaded.meta?.name}" restored`));
+    } else if (activeLoaded.corrupted) {
+      projectMgr.clearActiveProjectBinding();
+      state.storageRecoveryNotice = msg(
+        'El último proyecto activo tenía datos inválidos y se restauró el circuito base.',
+        'Last active project had invalid data; fell back safely to starter circuit.'
+      );
+    }
   }
 
   // Global dirty & lifecycle listeners
@@ -2768,11 +3251,39 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
   const onAnyDirty = () => markDirty(300);
   dirtyEvs.forEach(ev => document.addEventListener(ev, onAnyDirty, { capture: true, passive: true }));
 
+  syncCanvasBounds();
+  if (typeof window !== 'undefined' && 'ResizeObserver' in window) {
+    RS.ro = new ResizeObserver(() => {
+      syncCanvasBounds();
+      markDirty(250);
+    });
+    RS.ro.observe(canvasWrap);
+    const awrap = analyzerCanvas.parentElement;
+    if (awrap) {
+      RS.aro = new ResizeObserver(() => {
+        syncCanvasBounds();
+        state.analyzerDirty = true;
+      });
+      RS.aro.observe(awrap);
+    }
+  }
+
   const onResize = () => {
     syncCanvasBounds();
+    state.analyzerDirty = true;
     markDirty(350);
+    const curCompact = isNowCompact();
+    if (curCompact !== lastCompactFlag) {
+      lastCompactFlag = curCompact;
+      if (curCompact) {
+        state.libHidden = true;
+        state.analyzerOpen = false;
+      }
+      notify();
+    }
   };
   window.addEventListener('resize', onResize);
+  window.addEventListener('scroll', onResize, { capture: true, passive: true });
   document.addEventListener('fullscreenchange', onResize);
   document.addEventListener('webkitfullscreenchange', onResize);
 
@@ -2781,7 +3292,23 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     state.spaceDidPan = false;
     window.dispatchEvent(new Event('pointerup'));
   };
-  const onBeforeUnload = () => historyMgr.flushNow();
+  const onBeforeUnload = (e: BeforeUnloadEvent) => {
+    historyMgr.flushNow();
+    const activeProj = projectMgr.getActiveProjectMeta();
+    const isDirtyProject =
+      Boolean(
+        activeProj &&
+          projectMgr.hasUnsavedChanges({
+            components: state.components,
+            wires: state.wires,
+            customICs: state.customICs
+          })
+      ) || state.editStack.length > 0;
+    if (isDirtyProject) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  };
   window.addEventListener('blur', onBlur);
   window.addEventListener('beforeunload', onBeforeUnload);
 
@@ -2875,9 +3402,14 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     FX.halfRate =
       eco || (SETTINGS.quality !== 'high' && (SETTINGS.quality === 'low' ? FX.ema > 30 : FX.degraded && FX.ema > 30));
 
-    const simChanged = stepSimulation(dt, false);
+    const simChanged = stepSimulation(dt);
     const hasActiveParticles =
-      state.simRunning && SETTINGS.particles && !eco && state.wires.some(w => isSignalNonZero(w.signal));
+      state.simRunning &&
+      SETTINGS.particles &&
+      !eco &&
+      !prefersReducedMotion &&
+      state.view.zoom >= 0.45 &&
+      state.wires.some(w => isSignalNonZero(w.signal));
     const animating =
       hasActiveParticles ||
       state.ripples.length > 0 ||
@@ -2953,11 +3485,14 @@ export function createStudioController(refs: StudioRefs): StudioControllerHandle
     dispose: () => {
       cancelAnimationFrame(rafId);
       clearTimeout(state.nudgeTimer);
+      simBridge.dispose();
       historyMgr.dispose();
       if (RS.ro instanceof ResizeObserver) RS.ro.disconnect();
+      if (RS.aro instanceof ResizeObserver) RS.aro.disconnect();
       interaction.dispose();
       dirtyEvs.forEach(ev => document.removeEventListener(ev, onAnyDirty, { capture: true }));
       window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onResize, { capture: true });
       document.removeEventListener('fullscreenchange', onResize);
       document.removeEventListener('webkitfullscreenchange', onResize);
       document.removeEventListener('visibilitychange', onVisibilityChange);

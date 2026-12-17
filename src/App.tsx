@@ -12,11 +12,15 @@ import { LearnModal } from './ui/components/LearnModal';
 import { LibrarySidebar } from './ui/components/LibrarySidebar';
 import { MemModal } from './ui/components/MemModal';
 import { OnboardingTour } from './ui/components/OnboardingTour';
+import { ProjectsModal } from './ui/components/ProjectsModal';
 import { ScriptModal } from './ui/components/ScriptModal';
+import { SelectionQuickBar } from './ui/components/SelectionQuickBar';
 import { SettingsModal } from './ui/components/SettingsModal';
 import { StatusBar } from './ui/components/StatusBar';
 import { Topbar } from './ui/components/Topbar';
+import { TouchToolbar } from './ui/components/TouchToolbar';
 import { TruthTableModal } from './ui/components/TruthTableModal';
+import { t } from './ui/i18n';
 import { createStudioController } from './ui/studioController';
 import type { StudioControllerHandle, StudioUIState } from './ui/studioTypes';
 
@@ -62,6 +66,7 @@ export default function App() {
   }, []);
 
   const actions = ctrl?.actions;
+  const lang = ui?.language || 'es';
   const activeChallenge = ui?.challengeActiveId
     ? CHALLENGES.find(c => c.id === ui.challengeActiveId) || null
     : null;
@@ -72,9 +77,9 @@ export default function App() {
     : 'chal-status';
   const chalStatusText = ui?.challengeResult
     ? ui.challengeResult.ok
-      ? '✓ ¡Superado!'
-      : '✗ Hay fallos'
-    : 'Sin validar';
+      ? t(lang, 'chal.passed')
+      : t(lang, 'chal.failed')
+    : t(lang, 'chal.pending');
 
   return (
     <>
@@ -85,9 +90,65 @@ export default function App() {
       )}
 
       <main className="workspace">
+        {ui && actions && ui.isCompactViewport && !ui.libHidden && (
+          <div
+            className="drawer-backdrop"
+            aria-hidden="true"
+            onClick={() => actions.setLibraryHidden(true)}
+          />
+        )}
         {ui && actions && <LibrarySidebar state={ui} actions={actions} />}
 
         <section className="center-column">
+          {ui && actions && ui.storageRecoveryNotice && (
+            <div id="storage-recovery-banner" className="storage-recovery-banner" role="status">
+              <span>⚠ {ui.storageRecoveryNotice}</span>
+              <button
+                id="btn-dismiss-recovery"
+                type="button"
+                className="btn btn-icon"
+                style={{ width: 22, height: 22 }}
+                aria-label={t(lang, 'common.close')}
+                onClick={actions.dismissRecoveryNotice}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {ui && actions && ui.editingIC && (
+            <div id="ic-edit-breadcrumb" className="ic-edit-breadcrumb" role="region" aria-label={t(lang, 'icEdit.editing')}>
+              <div className="ic-edit-crumb-path">
+                <span>{t(lang, 'icEdit.root')}</span>
+                <span aria-hidden="true">›</span>
+                <strong>
+                  {t(lang, 'icEdit.editing')}: <span className="mono">{ui.editingIC.name}</span>
+                </strong>
+                <span className="ic-edit-crumb-hint">{t(lang, 'icEdit.hint')}</span>
+              </div>
+              <div className="ic-edit-crumb-actions">
+                <button
+                  id="btn-ic-discard-exit"
+                  type="button"
+                  className="btn"
+                  style={{ height: 26 }}
+                  onClick={actions.discardAndExitCustomICEditor}
+                >
+                  {t(lang, 'icEdit.discard')}
+                </button>
+                <button
+                  id="btn-ic-save-exit"
+                  type="button"
+                  className="btn btn-accent"
+                  style={{ height: 26 }}
+                  onClick={actions.saveAndExitCustomICEditor}
+                >
+                  ✓ {t(lang, 'icEdit.save')}
+                </button>
+              </div>
+            </div>
+          )}
+
           <div id="canvas-wrapper" ref={canvasWrapRef} className="canvas-wrapper">
             <canvas id="main-canvas" ref={mainCanvasRef} data-testid="main-canvas" />
 
@@ -106,25 +167,25 @@ export default function App() {
                   style={{ height: 24 }}
                   onClick={actions.validateActiveChallenge}
                 >
-                  Validar
+                  {t(lang, 'chal.barValidate')}
                 </button>
                 <button
                   id="chal-bar-open"
                   type="button"
                   className="btn"
                   style={{ height: 24 }}
-                  title="Ver detalle"
+                  title={t(lang, 'chal.barDetail')}
                   onClick={() => actions.openModal('challenges-modal')}
                 >
-                  Detalle
+                  {t(lang, 'chal.barDetail')}
                 </button>
                 <button
                   id="chal-bar-close"
                   type="button"
                   className="btn btn-icon"
-                  aria-label="Salir del reto"
+                  aria-label={t(lang, 'chal.barClose')}
                   style={{ height: 24, width: 24 }}
-                  title="Salir del reto"
+                  title={t(lang, 'chal.barClose')}
                   onClick={actions.clearActiveChallenge}
                 >
                   ✕
@@ -137,8 +198,8 @@ export default function App() {
                 id="btn-lib-show"
                 type="button"
                 className={`sidebar-mini-btn lib-fab${ui.libHidden ? ' show' : ''}`}
-                aria-label="Mostrar biblioteca"
-                title="Mostrar biblioteca (tecla B)"
+                aria-label={t(lang, 'lib.show')}
+                title={`${t(lang, 'lib.show')} (B)`}
                 style={{ width: 30, height: 30, background: 'var(--bg-panel)' }}
                 onClick={() => actions.setLibraryHidden(false)}
               >
@@ -149,55 +210,55 @@ export default function App() {
             {(!ui || ui.settings.showFloatingHelp) && (
               <div className="floating-help">
                 <span>
-                  <strong>Clic</strong> Switch/Hex
+                  <strong>{t(lang, 'status.helpClick')}</strong> {t(lang, 'status.helpClickDesc')}
                 </span>
                 <span>•</span>
                 <span>
-                  <strong>Arrastrar Pin</strong> Cablear
+                  <strong>{t(lang, 'status.helpDrag')}</strong> {t(lang, 'status.helpDragDesc')}
                 </span>
                 <span>•</span>
                 <span>
-                  <strong>Trackpad</strong> Mover/Pinch
+                  <strong>{t(lang, 'status.helpTrackpad')}</strong> {t(lang, 'status.helpTrackpadDesc')}
                 </span>
                 <span>•</span>
                 <span>
-                  <strong>F2 / Der.</strong> Etiqueta
+                  <strong>{t(lang, 'status.helpLabel')}</strong> {t(lang, 'status.helpLabelDesc')}
                 </span>
                 <span>•</span>
                 <span>
-                  <strong>Espacio</strong> Pausa/Mover
+                  <strong>{t(lang, 'status.helpSpace')}</strong> {t(lang, 'status.helpSpaceDesc')}
                 </span>
               </div>
             )}
 
             <div id="probe-hud" className={`probe-hud${ui?.probeHud.active ? '' : ' hidden'}`}>
               <div className="probe-hud-header">
-                <span>SONDA LÓGICA EN VIVO</span>
+                <span>{t(lang, 'status.probeTitle')}</span>
                 <span id="probe-target-name" className="mono">
-                  {ui?.probeHud.targetName || 'Sin señal'}
+                  {ui?.probeHud.targetName || t(lang, 'status.probeIdle')}
                 </span>
               </div>
               <div className="probe-grid">
                 <div className="probe-stat">
-                  <div className="probe-stat-label">Estado Lógico</div>
+                  <div className="probe-stat-label">{t(lang, 'status.probeState')}</div>
                   <div id="probe-state-val" className="probe-stat-val mono">
                     {ui?.probeHud.stateVal || '--'}
                   </div>
                 </div>
                 <div className="probe-stat">
-                  <div className="probe-stat-label">Frecuencia</div>
+                  <div className="probe-stat-label">{t(lang, 'status.probeFreq')}</div>
                   <div id="probe-freq-val" className="probe-stat-val mono">
                     {ui?.probeHud.freqVal || '0.0 Hz'}
                   </div>
                 </div>
                 <div className="probe-stat">
-                  <div className="probe-stat-label">Ciclo Trabajo</div>
+                  <div className="probe-stat-label">{t(lang, 'status.probeDuty')}</div>
                   <div id="probe-duty-val" className="probe-stat-val mono">
                     {ui?.probeHud.dutyVal || '0%'}
                   </div>
                 </div>
                 <div className="probe-stat">
-                  <div className="probe-stat-label">Flancos</div>
+                  <div className="probe-stat-label">{t(lang, 'status.probeEdges')}</div>
                   <div id="probe-edges-val" className="probe-stat-val mono">
                     {ui?.probeHud.edgesVal || '0'}
                   </div>
@@ -220,14 +281,16 @@ export default function App() {
             </div>
 
             {ui && actions && <OnboardingTour state={ui} actions={actions} />}
+            {ui && actions && <SelectionQuickBar state={ui} actions={actions} />}
+            {ui && actions && <TouchToolbar state={ui} actions={actions} />}
 
             <div className="zoom-controls">
               <button
                 id="btn-zoom-out"
                 type="button"
                 className="btn btn-icon"
-                aria-label="Alejar"
-                title="Alejar"
+                aria-label={t(lang, 'status.zoomOut')}
+                title={t(lang, 'status.zoomOut')}
                 onClick={() => actions?.zoomOut()}
               >
                 −
@@ -239,8 +302,8 @@ export default function App() {
                 id="btn-zoom-in"
                 type="button"
                 className="btn btn-icon"
-                aria-label="Acercar"
-                title="Acercar"
+                aria-label={t(lang, 'status.zoomIn')}
+                title={t(lang, 'status.zoomIn')}
                 onClick={() => actions?.zoomIn()}
               >
                 +
@@ -249,27 +312,27 @@ export default function App() {
                 id="btn-zoom-fit"
                 type="button"
                 className="btn"
-                title="Centrar y ajustar circuito (Tecla F)"
+                title={t(lang, 'status.zoomFitTitle')}
                 onClick={() => actions?.zoomFit()}
               >
-                Centrar (F)
+                {t(lang, 'status.zoomFit')}
               </button>
               <button
                 id="btn-zoom-sel"
                 type="button"
                 className="btn"
-                title="Acercar a la selección (Shift+F)"
+                title={t(lang, 'status.zoomSelTitle')}
                 onClick={() => actions?.zoomSelection()}
               >
-                Sel.
+                {t(lang, 'status.zoomSel')}
               </button>
             </div>
 
             <div
               className={`minimap-box${ui && !ui.settings.showMinimap ? ' hidden' : ''}`}
-              title="Clic o arrastra para navegar por el lienzo"
+              title={t(lang, 'status.minimapTitle')}
             >
-              <span className="minimap-tag">Minimapa</span>
+              <span className="minimap-tag">{t(lang, 'status.minimap')}</span>
               <canvas id="minimap-canvas" ref={minimapCanvasRef} width={168} height={108} />
             </div>
           </div>
@@ -282,14 +345,14 @@ export default function App() {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: '1 1 auto' }}>
                 <span style={{ color: 'var(--accent)', flexShrink: 0 }}>●</span>
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  ANALIZADOR LÓGICO MULTICANAL (OSCILOSCOPIO DIGITAL)
+                  {t(lang, 'status.analyzerTitle')}
                 </span>
                 <span
                   id="analyzer-channel-count"
                   className="mono"
                   style={{ color: 'var(--text-muted)', fontSize: 10, whiteSpace: 'nowrap', flexShrink: 0 }}
                 >
-                  {ui?.analyzerChannelCount ?? 0} canales
+                  {t(lang, 'status.analyzerChannels', { n: ui?.analyzerChannelCount ?? 0 })}
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -300,7 +363,7 @@ export default function App() {
                   style={{ height: 22, fontSize: '10.5px' }}
                   onClick={() => actions?.toggleAnalyzerPause()}
                 >
-                  {ui?.analyzerPaused ? 'Reanudar Traza' : 'Pausar Traza'}
+                  {ui?.analyzerPaused ? t(lang, 'status.analyzerResume') : t(lang, 'status.analyzerPause')}
                 </button>
                 <button
                   id="btn-analyzer-clear"
@@ -309,7 +372,7 @@ export default function App() {
                   style={{ height: 22, fontSize: '10.5px' }}
                   onClick={() => actions?.clearAnalyzer()}
                 >
-                  Limpiar
+                  {t(lang, 'status.analyzerClear')}
                 </button>
               </div>
             </div>
@@ -333,15 +396,15 @@ export default function App() {
         ref={inlineInputRef}
         type="text"
         className="inline-editor hidden"
-        aria-label="Editar etiqueta"
+        aria-label={t(lang, 'status.helpLabelDesc')}
       />
 
       {ui && actions && <ContextMenu state={ui} actions={actions} />}
 
       <div id="toast-container" className="toast-container" role="status" aria-live="polite">
-        {ui?.toasts.map(t => (
-          <div key={t.id} className={`toast-msg${t.type === 'warn' ? ' warn' : ''}`}>
-            {t.msg}
+        {ui?.toasts.map(toast => (
+          <div key={toast.id} className={`toast-msg${toast.type === 'warn' ? ' warn' : ''}`}>
+            {toast.msg}
           </div>
         ))}
       </div>
@@ -356,6 +419,7 @@ export default function App() {
           <MemModal state={ui} actions={actions} />
           <SettingsModal state={ui} actions={actions} />
           <ExportModal state={ui} actions={actions} />
+          <ProjectsModal state={ui} actions={actions} />
           <LearnModal state={ui} actions={actions} />
           <ChallengesModal state={ui} actions={actions} />
           <InfoModals state={ui} actions={actions} />

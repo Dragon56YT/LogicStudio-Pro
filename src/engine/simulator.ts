@@ -1,9 +1,10 @@
 import { FUNNY_SCENES_32, renderFunnyScene32Buffer } from '../presets/funnyAnimation32';
-import { cloneCleanSubNetlist, getSplitterChunks } from './catalog';
+import { cloneCleanSubNetlist, getSplitterChunks, normalizeRayConfig } from './catalog';
 import {
   CustomICDef,
   LogicComponent,
   PinSignal,
+  RaycastConfig,
   Wire,
   bit,
   maskBits,
@@ -136,12 +137,12 @@ function initRaycastState(st: LogicComponent['internalState']): void {
   st.rcHitU = 0;
 }
 
-function castRayColumn(st: LogicComponent['internalState'], colIdx: number): void {
+function castRayColumn(st: LogicComponent['internalState'], colIdx: number, cfg: RaycastConfig): void {
   const map = ensureUint8Array(st.rcMap, 256, DEFAULT_DOOM_MAP);
   const px = (st.rcX as number) ?? 2.5;
   const py = (st.rcY as number) ?? 2.5;
   const ang = (st.rcAng as number) ?? 0.45;
-  const fov = 1.05;
+  const fov = (cfg.fovDeg * Math.PI) / 180;
   const rayAng = ang + ((colIdx / 63) - 0.5) * fov;
   const dirX = Math.cos(rayAng);
   const dirY = Math.sin(rayAng);
@@ -204,7 +205,7 @@ function castRayColumn(st: LogicComponent['internalState'], colIdx: number): voi
   st.rcHitSide = side;
   st.rcHitU = Math.floor(wallX * 8) & 7;
 
-  // Sprite (Cacodemon) projection for this column
+  // Optional 2D billboard entity projection (FPS / Explorer beacon)
   const ex = (st.rcEnemyX as number) ?? 8.5;
   const ey = (st.rcEnemyY as number) ?? 7.5;
   const hp = (st.rcEnemyHp as number) ?? 0;
@@ -212,7 +213,7 @@ function castRayColumn(st: LogicComponent['internalState'], colIdx: number): voi
   let sprDist = 999;
   let sprHalfH = 0;
   let sprU = 0;
-  if (hp > 0) {
+  if (cfg.showEntities && hp > 0) {
     const dx = ex - px;
     const dy = ey - py;
     sprDist = Math.hypot(dx, dy);
@@ -225,7 +226,7 @@ function castRayColumn(st: LogicComponent['internalState'], colIdx: number): voi
       const halfW = Math.max(2, sprHalfH * 0.9);
       if (Math.abs(colIdx - sprCol) <= halfW) {
         sprVisible = true;
-        sprU = (colIdx - sprCol) / halfW; // -1..1
+        sprU = (colIdx - sprCol) / halfW;
       }
     }
   }
@@ -234,79 +235,130 @@ function castRayColumn(st: LogicComponent['internalState'], colIdx: number): voi
   st.rcSprU = sprU;
 }
 
-function shadeRaycastPixel(st: LogicComponent['internalState'], colIdx: number, rowIdx: number): number {
+function shadeRaycastPixel(
+  st: LogicComponent['internalState'],
+  colIdx: number,
+  rowIdx: number,
+  cfg: RaycastConfig
+): number {
   const halfH = Math.min(24, Math.floor(24 / ((st.rcHitDist as number) || 1)));
   const top = 24 - halfH;
   const bot = 24 + halfH;
   const fireTimer = (st.rcFireTimer as number) || 0;
+  const dist = (st.rcHitDist as number) || 1;
+  const side = (st.rcHitSide as number) || 0;
+  const wall = (st.rcHitWall as number) || 1;
+  const u = (st.rcHitU as number) || 0;
 
-  // DOOM Gun HUD at bottom center
-  if (rowIdx >= 38 && colIdx >= 26 && colIdx <= 37) {
-    const dx = Math.abs(colIdx - 31.5);
-    if (fireTimer > 0 && rowIdx <= 42 && dx < 4.5) {
-      return rgb332(255, 224, 64); // Muzzle flash
+  if (cfg.showHud && cfg.mode === 'fps') {
+    if (rowIdx >= 38 && colIdx >= 26 && colIdx <= 37) {
+      const dx = Math.abs(colIdx - 31.5);
+      if (fireTimer > 0 && rowIdx <= 42 && dx < 4.5) {
+        return rgb332(255, 224, 64);
+      }
+      if (rowIdx >= 40 && dx < 3.2) {
+        return dx < 1.3 ? rgb332(96, 96, 112) : rgb332(56, 56, 68);
+      }
     }
-    if (rowIdx >= 40 && dx < 3.2) {
-      return dx < 1.3 ? rgb332(96, 96, 112) : rgb332(56, 56, 68);
+    if (rowIdx === 1 && colIdx >= 2 && colIdx < 2 + Math.min(20, ((st.rcKills as number) || 0) * 2)) {
+      return (colIdx & 1) === 0 ? rgb332(255, 64, 64) : rgb332(255, 192, 0);
     }
   }
 
-  // Crosshair
-  if ((colIdx === 31 || colIdx === 32) && rowIdx === 23) {
-    return rgb332(255, 255, 192);
+  if (cfg.showHud && (cfg.mode === 'fps' || cfg.mode === 'explorer')) {
+    if ((colIdx === 31 || colIdx === 32) && rowIdx === 23) {
+      return cfg.palette === 'blueprint' ? rgb332(100, 255, 218) : rgb332(255, 255, 192);
+    }
   }
 
-  // Sprite overlay (Imp / Cacodemon)
-  if (st.rcSprVis) {
+  if (cfg.showEntities && st.rcSprVis && cfg.mode !== 'radar_depth') {
     const sh = (st.rcSprHalfH as number) || 6;
     const sTop = 24 - sh;
     const sBot = 24 + sh;
     if (rowIdx >= sTop && rowIdx <= sBot) {
-      const v = ((rowIdx - 24) / Math.max(1, sh)); // -1..1
-      const u = (st.rcSprU as number) || 0;
-      if (u * u + v * v <= 0.92) {
-        if (Math.abs(v + 0.25) < 0.22 && Math.abs(Math.abs(u) - 0.35) < 0.18) {
-          return rgb332(255, 240, 0); // Glowing eyes
+      const v = (rowIdx - 24) / Math.max(1, sh);
+      const su = (st.rcSprU as number) || 0;
+      if (su * su + v * v <= 0.92) {
+        if (cfg.mode === 'explorer' || cfg.mode === 'architectural') {
+          return Math.abs(su) < 0.25 && Math.abs(v) < 0.25 ? rgb332(255, 255, 255) : rgb332(0, 224, 192);
         }
-        if (v > 0.2 && v < 0.55 && Math.abs(u) < 0.45) {
-          return rgb332(32, 0, 0); // Mouth
+        if (Math.abs(v + 0.25) < 0.22 && Math.abs(Math.abs(su) - 0.35) < 0.18) {
+          return rgb332(255, 240, 0);
+        }
+        if (v > 0.2 && v < 0.55 && Math.abs(su) < 0.45) {
+          return rgb332(32, 0, 0);
         }
         return v < 0 ? rgb332(224, 32, 32) : rgb332(160, 0, 32);
       }
     }
   }
 
-  // HUD Kills bar on top left
-  if (rowIdx === 1 && colIdx >= 2 && colIdx < 2 + Math.min(20, ((st.rcKills as number) || 0) * 2)) {
-    return (colIdx & 1) === 0 ? rgb332(255, 64, 64) : rgb332(255, 192, 0);
+  if (cfg.mode === 'radar_depth') {
+    if (rowIdx < top || rowIdx > bot) {
+      return cfg.palette === 'mono' ? rgb332(4, 14, 4) : rgb332(6, 10, 20);
+    }
+    const zVal = Math.max(0, Math.min(255, Math.round(255 - dist * 24)));
+    if (cfg.palette === 'mono') return rgb332(0, zVal, Math.round(zVal * 0.35));
+    if (cfg.palette === 'blueprint') return rgb332(Math.round(zVal * 0.25), Math.round(zVal * 0.8), zVal);
+    if (cfg.palette === 'cyber') return rgb332(zVal >> 1, zVal, 220);
+    return rgb332(zVal, zVal, zVal);
   }
 
   if (rowIdx < top) {
-    // Ceiling
     const k = Math.max(0, 24 - rowIdx);
+    if (cfg.palette === 'cyber') return rgb332(8, 12 + (k >> 1), 36 + k);
+    if (cfg.palette === 'blueprint') return rgb332(6, 20 + (k >> 1), 54 + k);
+    if (cfg.palette === 'mono') return rgb332(4, 16 + (k >> 1), 8);
     return rgb332(16 + (k >> 1), 8, 24 + (k >> 1));
   }
   if (rowIdx > bot) {
-    // Floor with distance shading
     const k = Math.max(0, rowIdx - 24);
+    if (cfg.palette === 'cyber') return rgb332(14 + k, 18 + k * 2, 40 + k * 2);
+    if (cfg.palette === 'blueprint') return rgb332(8, 28 + k, 72 + k * 2);
+    if (cfg.palette === 'mono') return rgb332(8, 28 + k * 2, 12);
     return rgb332(36 + k * 2, 24 + k, 16);
   }
 
-  // Wall shading
-  const dist = (st.rcHitDist as number) || 1;
-  const side = (st.rcHitSide as number) || 0;
-  const wall = (st.rcHitWall as number) || 1;
-  const u = (st.rcHitU as number) || 0;
+  if (cfg.mode === 'architectural') {
+    const isEdge = rowIdx === top || rowIdx === bot || u === 0;
+    const isBlue = cfg.palette === 'blueprint';
+    const isMono = cfg.palette === 'mono';
+    if (isEdge) {
+      return isBlue ? rgb332(100, 255, 218) : isMono ? rgb332(64, 255, 112) : rgb332(224, 248, 255);
+    }
+    const dim = Math.max(0.25, 0.9 - dist * 0.08) * (side ? 0.7 : 1.0);
+    if (isBlue) return rgb332(Math.round(18 * dim), Math.round(64 * dim), Math.round(140 * dim));
+    if (isMono) return rgb332(Math.round(10 * dim), Math.round(92 * dim), Math.round(32 * dim));
+    return rgb332(Math.round(32 * dim), Math.round(72 * dim), Math.round(120 * dim));
+  }
+
   const texV = Math.floor(((rowIdx - top) / Math.max(1, bot - top)) * 8) & 7;
-  const mortar = (texV === 0 || texV === 4 || (u === 0 && (texV < 4)) || (u === 4 && texV >= 4)) ? 0.65 : 1.0;
+  const mortar = cfg.texturedWalls && (texV === 0 || texV === 4 || (u === 0 && texV < 4) || (u === 4 && texV >= 4)) ? 0.65 : 1.0;
   const fog = Math.max(0.28, Math.min(1.0, 1.35 - dist * 0.14)) * (side ? 0.72 : 1.0) * mortar;
 
   let baseR = 192, baseG = 48, baseB = 32;
-  if (wall === 2) { baseR = 80; baseG = 144; baseB = 224; }
-  else if (wall === 3) { baseR = 48; baseG = 224; baseB = 80; }
-  else if (wall >= 4) { baseR = 240; baseG = 192; baseB = 40; }
+  if (cfg.palette === 'cyber') {
+    if (wall === 1) { baseR = 0; baseG = 224; baseB = 200; }
+    else if (wall === 2) { baseR = 64; baseG = 160; baseB = 255; }
+    else if (wall === 3) { baseR = 180; baseG = 72; baseB = 248; }
+    else { baseR = 255; baseG = 64; baseB = 140; }
+  } else if (cfg.palette === 'blueprint') {
+    if (wall === 1) { baseR = 56; baseG = 189; baseB = 248; }
+    else if (wall === 2) { baseR = 125; baseG = 211; baseB = 252; }
+    else if (wall === 3) { baseR = 100; baseG = 255; baseB = 218; }
+    else { baseR = 224; baseG = 242; baseB = 254; }
+  } else if (cfg.palette === 'mono') {
+    if (wall === 1) { baseR = 40; baseG = 224; baseB = 96; }
+    else if (wall === 2) { baseR = 80; baseG = 255; baseB = 136; }
+    else if (wall === 3) { baseR = 24; baseG = 176; baseB = 72; }
+    else { baseR = 160; baseG = 255; baseB = 192; }
+  } else {
+    if (wall === 2) { baseR = 80; baseG = 144; baseB = 224; }
+    else if (wall === 3) { baseR = 48; baseG = 224; baseB = 80; }
+    else if (wall >= 4) { baseR = 240; baseG = 192; baseB = 40; }
+  }
 
-  const flashBoost = fireTimer > 0 ? 1.25 : 1.0;
+  const flashBoost = fireTimer > 0 && cfg.mode === 'fps' ? 1.25 : 1.0;
   return rgb332(
     Math.min(255, Math.round(baseR * fog * flashBoost)),
     Math.min(255, Math.round(baseG * fog * flashBoost)),
@@ -832,6 +884,81 @@ export function evaluateCombinationalOutputs(
       break;
     }
 
+    case 'BCD2BIN_N': {
+      const outW = Math.max(4, Math.min(16, b));
+      const d0 = Number(toUintN(pv.d0, 4));
+      const d1 = Number(toUintN(pv.d1, 4));
+      const d2 = Number(toUintN(pv.d2, 4));
+      const d3 = Number(toUintN(pv.d3, 4));
+      const invalid = d0 > 9 || d1 > 9 || d2 > 9 || d3 > 9;
+      const sum = Math.min(9, d3) * 1000 + Math.min(9, d2) * 100 + Math.min(9, d1) * 10 + Math.min(9, d0);
+      pv.b = BigInt.asUintN(outW, BigInt(sum));
+      pv.err = invalid ? 1 : 0;
+      break;
+    }
+
+    case 'THERM_ENC_N': {
+      const outW = Math.max(4, Math.min(32, b));
+      const val = Number(toUintN(pv.in0, 6));
+      const k = Math.min(outW, val);
+      pv.out = k >= outW ? maskBits(outW) : ((1n << BigInt(k)) - 1n);
+      pv.ovf = val > outW ? 1 : 0;
+      break;
+    }
+
+    case 'HAMMING74_ENC': {
+      const d = Number(toUintN(pv.d, 4));
+      const d0 = d & 1;
+      const d1 = (d >> 1) & 1;
+      const d2 = (d >> 2) & 1;
+      const d3 = (d >> 3) & 1;
+      const p1 = d0 ^ d1 ^ d3;
+      const p2 = d0 ^ d2 ^ d3;
+      const p4 = d1 ^ d2 ^ d3;
+      const c = p1 | (p2 << 1) | (d0 << 2) | (p4 << 3) | (d1 << 4) | (d2 << 5) | (d3 << 6);
+      pv.c = BigInt(c);
+      pv.p = BigInt(p1 | (p2 << 1) | (p4 << 2));
+      break;
+    }
+
+    case 'HAMMING74_DEC': {
+      const c = Number(toUintN(pv.c, 7));
+      const b1 = c & 1;
+      const b2 = (c >> 1) & 1;
+      const b3 = (c >> 2) & 1;
+      const b4 = (c >> 3) & 1;
+      const b5 = (c >> 4) & 1;
+      const b6 = (c >> 5) & 1;
+      const b7 = (c >> 6) & 1;
+      const s1 = b1 ^ b3 ^ b5 ^ b7;
+      const s2 = b2 ^ b3 ^ b6 ^ b7;
+      const s4 = b4 ^ b5 ^ b6 ^ b7;
+      const syn = s1 | (s2 << 1) | (s4 << 2);
+      const fixed = syn > 0 && syn <= 7 ? c ^ (1 << (syn - 1)) : c;
+      const d0 = (fixed >> 2) & 1;
+      const d1 = (fixed >> 4) & 1;
+      const d2 = (fixed >> 5) & 1;
+      const d3 = (fixed >> 6) & 1;
+      pv.d = BigInt(d0 | (d1 << 1) | (d2 << 2) | (d3 << 3));
+      pv.syn = BigInt(syn);
+      pv.err = syn !== 0 ? 1 : 0;
+      break;
+    }
+
+    case 'PISO_N': {
+      const rem = st.count || 0;
+      const reg = BigInt.asUintN(b, st.regBig ?? 0n);
+      pv.sout = rem > 0 ? Number((reg >> BigInt(b - 1)) & 1n) : 0;
+      pv.busy = rem > 0 ? 1 : 0;
+      break;
+    }
+
+    case 'SIPO_N': {
+      pv.q = BigInt.asUintN(b, st.regBig ?? 0n);
+      pv.valid = st.q ? 1 : 0;
+      break;
+    }
+
     case 'RAM_16X4':
     case 'ROM_16X4': {
       if (!st.mem) st.mem = new Array(16).fill(0);
@@ -1159,6 +1286,14 @@ export function evaluateCombinationalOutputs(
       pv.swap = st.rcSwap ? 1 : 0;
       pv.mapa = BigInt((st.rcScanAddr as number) & 255);
       pv.sfx = st.rcSfx ? 1 : 0;
+      const rx = (st.rcX as number) ?? 2.5;
+      const ry = (st.rcY as number) ?? 2.5;
+      const rang = (((st.rcAng as number) ?? 0.45) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      const rdist = (st.rcHitDist as number) ?? 4.0;
+      pv.pos_x = BigInt(Math.max(0, Math.min(255, Math.round(rx * 16))));
+      pv.pos_y = BigInt(Math.max(0, Math.min(255, Math.round(ry * 16))));
+      pv.ang = BigInt(Math.round((rang / (Math.PI * 2)) * 255) & 255);
+      pv.dist = BigInt(Math.max(0, Math.min(255, Math.round(rdist * 16))));
       break;
     }
 
@@ -1408,6 +1543,284 @@ export function evaluateCombinationalOutputs(
       pv.sgate = st.animSfxGate ? 1 : 0;
       break;
     }
+
+    case 'BITS_TO_BUS': {
+      const n = Math.max(2, Math.min(64, b));
+      let acc = 0n;
+      for (let i = 0; i < n; i++) {
+        const bitPos = comp.msbFirst ? n - 1 - i : i;
+        if (bit(pv[`in${i}`]) === 1) {
+          acc |= 1n << BigInt(bitPos);
+        }
+      }
+      pv.bus = outVal(acc, n);
+      break;
+    }
+
+    case 'BUS_TO_BITS': {
+      const n = Math.max(2, Math.min(64, b));
+      const val = toUintN(pv.bus, n);
+      for (let i = 0; i < n; i++) {
+        const bitPos = comp.msbFirst ? n - 1 - i : i;
+        pv[`out${i}`] = Number((val >> BigInt(bitPos)) & 1n);
+      }
+      break;
+    }
+
+    case 'PULSE_BURST': {
+      const trg = bit(pv.trg);
+      const clk = bit(pv.clk);
+      if (bit(pv.rst) === 1) {
+        st.burstRem = 0;
+      } else if (trg === 1 && (st.prevTrg || 0) === 0) {
+        st.burstRem = Math.max(1, Math.min(32, comp.modBase || 4));
+      }
+      st.prevTrg = trg;
+      const rem = (st.burstRem as number) || 0;
+      pv.out = rem > 0 && clk === 1 ? 1 : 0;
+      pv.busy = rem > 0 ? 1 : 0;
+      pv.rem = BigInt(rem & 63);
+      break;
+    }
+
+    case 'DIP_MATRIX_4X4': {
+      const down = st.keypadDown ? 1 : 0;
+      const key = (Number(st.keypadVal || 0) & 15);
+      const r = key >> 2;
+      const c = key & 3;
+      pv.val = BigInt(key);
+      pv.row = down ? BigInt(1 << r) : 0n;
+      pv.col = down ? BigInt(1 << c) : 0n;
+      pv.any = down;
+      break;
+    }
+
+    case 'SCHMITT_TRIG': {
+      if (b === 1) {
+        if (pv.in0 === 'ERR' || pv.in0 === 'Z') {
+          pv.out = st.q ? 1 : 0;
+        } else {
+          const v = bit(pv.in0);
+          st.q = v;
+          pv.out = v;
+        }
+      } else {
+        if (pv.in0 === 'ERR' || pv.in0 === 'Z') {
+          pv.out = outVal(toUintN(st.regBig ?? 0n, b), b);
+        } else {
+          const v = toUintN(pv.in0, b);
+          st.regBig = v;
+          pv.out = outVal(v, b);
+        }
+      }
+      break;
+    }
+
+    case 'BARREL_ROT_N': {
+      const n = Math.max(1, Math.min(64, b));
+      const a = toUintN(pv.a, n);
+      const sh = Number(toUintN(pv.sh, 6)) % n;
+      const ror = bit(pv.dir) === 1;
+      if (sh === 0) {
+        pv.y = outVal(a, n);
+        pv.carry = 0;
+      } else if (ror) {
+        const y = BigInt.asUintN(n, (a >> BigInt(sh)) | (a << BigInt(n - sh)));
+        pv.y = outVal(y, n);
+        pv.carry = Number((a >> BigInt(sh - 1)) & 1n);
+      } else {
+        const y = BigInt.asUintN(n, (a << BigInt(sh)) | (a >> BigInt(n - sh)));
+        pv.y = outVal(y, n);
+        pv.carry = Number((a >> BigInt(n - sh)) & 1n);
+      }
+      break;
+    }
+
+    case 'NIBBLE_SWAP_N': {
+      const n = Math.max(4, Math.min(64, b));
+      const v = toUintN(pv.in0, n);
+      const byteCount = Math.max(1, Math.ceil(n / 8));
+      let byteSwapped = 0n;
+      for (let i = 0; i < byteCount; i++) {
+        const byteVal = (v >> BigInt(i * 8)) & 0xffn;
+        byteSwapped |= byteVal << BigInt((byteCount - 1 - i) * 8);
+      }
+      let nibbleSwapped = 0n;
+      const nibCount = Math.max(1, Math.ceil(n / 4));
+      for (let i = 0; i < nibCount; i += 2) {
+        const loN = (v >> BigInt(i * 4)) & 0xfn;
+        if (i + 1 < nibCount) {
+          const hiN = (v >> BigInt((i + 1) * 4)) & 0xfn;
+          nibbleSwapped |= (loN << BigInt((i + 1) * 4)) | (hiN << BigInt(i * 4));
+        } else {
+          nibbleSwapped |= loN << BigInt(i * 4);
+        }
+      }
+      let bitRev = 0n;
+      for (let i = 0; i < n; i++) {
+        if ((v >> BigInt(i)) & 1n) bitRev |= 1n << BigInt(n - 1 - i);
+      }
+      pv.swap_b = outVal(byteSwapped, n);
+      pv.swap_n = outVal(nibbleSwapped, n);
+      pv.rev_bits = outVal(bitRev, n);
+      break;
+    }
+
+    case 'TRI_BUS_XCVR': {
+      const oe = bit(pv.oe) === 1;
+      const aToB = bit(pv.dir) === 1;
+      if (!oe) {
+        pv.a_out = 'Z';
+        pv.b_out = 'Z';
+        pv.active = 0;
+      } else if (aToB) {
+        pv.b_out = outVal(toUintN(pv.a, b), b);
+        pv.a_out = 'Z';
+        pv.active = 1;
+      } else {
+        pv.a_out = outVal(toUintN(pv.b_in, b), b);
+        pv.b_out = 'Z';
+        pv.active = 1;
+      }
+      break;
+    }
+
+    case 'CLAMP_N': {
+      const xv = comp.signedMode ? toSignedN(toUintN(pv.x, b), b) : toUintN(pv.x, b);
+      const loV = comp.signedMode ? toSignedN(toUintN(pv.lo, b), b) : toUintN(pv.lo, b);
+      const hiV = comp.signedMode ? toSignedN(toUintN(pv.hi, b), b) : toUintN(pv.hi, b);
+      const low = loV <= hiV ? loV : hiV;
+      const high = loV <= hiV ? hiV : loV;
+      let y = xv;
+      let clamped = 0;
+      if (xv < low) {
+        y = low;
+        clamped = 1;
+      } else if (xv > high) {
+        y = high;
+        clamped = 1;
+      }
+      pv.y = outVal(BigInt.asUintN(b, y), b);
+      pv.clamped = clamped;
+      break;
+    }
+
+    case 'ADDER_BCD': {
+      const a = Number(toUintN(pv.a, 4)) & 15;
+      const bv = Number(toUintN(pv.b, 4)) & 15;
+      const cin = bit(pv.cin);
+      const invalid = a > 9 || bv > 9;
+      const raw = a + bv + cin;
+      if (raw >= 10) {
+        pv.s = BigInt((raw + 6) & 15);
+        pv.cout = 1;
+      } else {
+        pv.s = BigInt(raw & 15);
+        pv.cout = 0;
+      }
+      pv.err = invalid ? 1 : 0;
+      break;
+    }
+
+    case 'FIXED_MUL_Q8': {
+      const a = toSignedN(toUintN(pv.a, 16), 16);
+      const bv = toSignedN(toUintN(pv.b, 16), 16);
+      const scaled = (a * bv) >> 8n;
+      const ovf = scaled > 32767n || scaled < -32768n ? 1 : 0;
+      pv.y = BigInt.asUintN(16, scaled);
+      pv.ovf = ovf;
+      break;
+    }
+
+    case 'ONE_HOT_DET_N': {
+      const n = Math.max(1, Math.min(64, b));
+      const v = toUintN(pv.d, n);
+      let cnt = 0;
+      let firstIdx = 0;
+      for (let i = 0; i < n; i++) {
+        if ((v >> BigInt(i)) & 1n) {
+          if (cnt === 0) firstIdx = i;
+          cnt++;
+        }
+      }
+      pv.onehot = cnt === 1 ? 1 : 0;
+      pv.zero = cnt === 0 ? 1 : 0;
+      pv.multi = cnt > 1 ? 1 : 0;
+      pv.idx = BigInt(firstIdx & 63);
+      break;
+    }
+
+    case 'MANCHESTER_ENC': {
+      const d = bit(pv.data);
+      const clk = bit(pv.clk);
+      pv.man = d ^ clk;
+      pv.clk2 = clk;
+      break;
+    }
+
+    case 'MANCHESTER_DEC': {
+      const err = pv.man === 'ERR' || pv.clk === 'ERR' || pv.man === 'Z' || pv.clk === 'Z';
+      pv.data = bit(pv.man) ^ bit(pv.clk);
+      pv.valid = err ? 0 : 1;
+      break;
+    }
+
+    case 'ASCII_HEX_ENC': {
+      const v = Number(toUintN(pv.val, 4)) & 15;
+      const code = v < 10 ? 48 + v : 55 + v;
+      pv.ascii = BigInt(code);
+      break;
+    }
+
+    case 'ASCII_HEX_DEC': {
+      const code = Number(toUintN(pv.ascii, 8)) & 0xff;
+      if (code >= 48 && code <= 57) {
+        pv.val = BigInt(code - 48);
+        pv.valid = 1;
+      } else if (code >= 65 && code <= 70) {
+        pv.val = BigInt(code - 55);
+        pv.valid = 1;
+      } else if (code >= 97 && code <= 102) {
+        pv.val = BigInt(code - 87);
+        pv.valid = 1;
+      } else {
+        pv.val = 0n;
+        pv.valid = 0;
+      }
+      break;
+    }
+
+    case 'SHIFT_BIDIR_N': {
+      const n = Math.max(1, Math.min(64, b));
+      const v = toUintN(st.regBig ?? 0n, n);
+      pv.q = outVal(v, n);
+      pv.sl_out = Number((v >> BigInt(n - 1)) & 1n);
+      pv.sr_out = Number(v & 1n);
+      break;
+    }
+
+    case 'ONE_SHOT_MONO': {
+      const rem = BigInt.asUintN(b, BigInt(Math.max(0, (st.monoRem as number) || 0)));
+      pv.q = rem > 0n ? 1 : 0;
+      pv.rem = outVal(rem, b);
+      break;
+    }
+
+    case 'FREQ_METER_N': {
+      pv.freq = outVal(BigInt.asUintN(b, BigInt(Math.max(0, (st.freqLatch as number) || 0))), b);
+      pv.done = st.q ? 1 : 0;
+      break;
+    }
+
+    case 'STEPPER_DRV': {
+      pv.pos = BigInt(((st.stepPos as number) || 0) & 255);
+      break;
+    }
+
+    case 'SEG14_DISPLAY':
+    case 'NEOPIXEL_STRIP':
+    case 'OSCOPE_XY':
+      break;
   }
 }
 
@@ -2037,8 +2450,45 @@ export function evaluateSequentialEdges(compList: LogicComponent[]): boolean {
         st.prevClk = clkVal;
         break;
       }
+      case 'PISO_N': {
+        const oldReg = st.regBig ?? 0n;
+        const oldCnt = st.count || 0;
+        if (bit(pv.rst) === 1) {
+          st.regBig = 0n;
+          st.count = 0;
+        } else if (risingEdge) {
+          if (bit(pv.ld) === 1) {
+            st.regBig = toUintN(pv.d, b);
+            st.count = b;
+          } else if (bit(pv.en) === 1 && oldCnt > 0) {
+            st.regBig = BigInt.asUintN(b, oldReg << 1n);
+            st.count = oldCnt - 1;
+          }
+        }
+        if (st.regBig !== oldReg || (st.count || 0) !== oldCnt) anyChanged = true;
+        st.prevClk = clkVal;
+        break;
+      }
+      case 'SIPO_N': {
+        const oldReg = st.regBig ?? 0n;
+        const oldQ = st.q || 0;
+        if (bit(pv.rst) === 1) {
+          st.regBig = 0n;
+          st.count = 0;
+          st.q = 0;
+        } else if (risingEdge && bit(pv.en) === 1) {
+          st.regBig = BigInt.asUintN(b, (oldReg << 1n) | BigInt(bit(pv.sin)));
+          const nextCnt = Math.min(b, (st.count || 0) + 1);
+          st.count = nextCnt;
+          st.q = nextCnt >= b ? 1 : 0;
+        }
+        if (st.regBig !== oldReg || (st.q || 0) !== oldQ) anyChanged = true;
+        st.prevClk = clkVal;
+        break;
+      }
       case 'RAYCAST_CORE': {
         initRaycastState(st);
+        const cfg = normalizeRayConfig(comp.rayConfig);
         if (bit(pv.rst)) {
           st.rcX = 2.5;
           st.rcY = 2.5;
@@ -2054,7 +2504,7 @@ export function evaluateSequentialEdges(compList: LogicComponent[]): boolean {
           st.rcSfx = 0;
           anyChanged = true;
         } else if (risingEdge) {
-          // Sample external ROM map continuously (256-byte live sync)
+          // Sample external ROM/RAM map continuously (256-byte live sync)
           const scanAddr = (st.rcScanAddr as number) & 255;
           const romByte = Number(toUintN(pv.mapd, 8)) & 255;
           const tmpMap = st.rcTempMap as Uint8Array;
@@ -2072,7 +2522,6 @@ export function evaluateSequentialEdges(compList: LogicComponent[]): boolean {
           const rowIdx = (st.rcRowIdx as number) || 0;
 
           if (colIdx === 0 && rowIdx === 0) {
-            // Update physics at the start of each 64x48 frame for zero input lag
             const pad = Number(toUintN(pv.pad, 5));
             const moveW = (pad & 1) !== 0;
             const moveS = (pad & 2) !== 0;
@@ -2081,11 +2530,11 @@ export function evaluateSequentialEdges(compList: LogicComponent[]): boolean {
             const fire = (pad & 16) !== 0;
 
             let ang = (st.rcAng as number) ?? 0.45;
-            if (turnA) ang -= 0.085;
-            if (turnD) ang += 0.085;
+            if (turnA) ang -= cfg.turnSpeed;
+            if (turnD) ang += cfg.turnSpeed;
             st.rcAng = ang;
 
-            const spd = 0.14;
+            const spd = cfg.moveSpeed;
             let nx = (st.rcX as number) ?? 2.5;
             let ny = (st.rcY as number) ?? 2.5;
             const map = st.rcMap as Uint8Array;
@@ -2109,59 +2558,64 @@ export function evaluateSequentialEdges(compList: LogicComponent[]): boolean {
             st.rcX = nx;
             st.rcY = ny;
 
-            // Fire / Enemy AI
-            let ft = (st.rcFireTimer as number) || 0;
-            if (ft > 0) ft--;
-            if (fire && !st.rcPrevFire) {
-              ft = 3;
-              const ex = (st.rcEnemyX as number) ?? 8.5;
-              const ey = (st.rcEnemyY as number) ?? 7.5;
-              const hp = (st.rcEnemyHp as number) ?? 0;
-              if (hp > 0) {
-                let rel = Math.atan2(ey - ny, ex - nx) - ang;
-                while (rel > Math.PI) rel -= Math.PI * 2;
-                while (rel < -Math.PI) rel += Math.PI * 2;
-                if (Math.abs(rel) < 0.24) {
-                  const newHp = hp - 1;
-                  st.rcEnemyHp = newHp;
-                  if (newHp <= 0) {
-                    st.rcKills = ((st.rcKills as number) || 0) + 1;
-                    st.rcEnemyRespawn = 20;
+            if (cfg.showEntities) {
+              let ft = (st.rcFireTimer as number) || 0;
+              if (ft > 0) ft--;
+              if (fire && !st.rcPrevFire) {
+                ft = 3;
+                const ex = (st.rcEnemyX as number) ?? 8.5;
+                const ey = (st.rcEnemyY as number) ?? 7.5;
+                const hp = (st.rcEnemyHp as number) ?? 0;
+                if (hp > 0) {
+                  let rel = Math.atan2(ey - ny, ex - nx) - ang;
+                  while (rel > Math.PI) rel -= Math.PI * 2;
+                  while (rel < -Math.PI) rel += Math.PI * 2;
+                  if (Math.abs(rel) < 0.24) {
+                    const newHp = hp - 1;
+                    st.rcEnemyHp = newHp;
+                    if (newHp <= 0) {
+                      st.rcKills = ((st.rcKills as number) || 0) + 1;
+                      st.rcEnemyRespawn = 20;
+                    }
                   }
                 }
               }
-            }
-            st.rcPrevFire = fire ? 1 : 0;
-            st.rcFireTimer = ft;
-            st.rcSfx = ft > 0 ? 1 : 0;
+              st.rcPrevFire = fire ? 1 : 0;
+              st.rcFireTimer = ft;
+              st.rcSfx = ft > 0 ? 1 : 0;
 
-            if (((st.rcEnemyHp as number) || 0) <= 0) {
-              const resp = ((st.rcEnemyRespawn as number) || 0) - 1;
-              st.rcEnemyRespawn = resp;
-              if (resp <= 0) {
-                const spots: [number, number][] = [[10.5, 6.5], [4.5, 11.5], [12.5, 12.5], [8.5, 7.5]];
-                const pick = spots[((st.rcKills as number) || 0) % spots.length];
-                st.rcEnemyX = pick[0];
-                st.rcEnemyY = pick[1];
-                st.rcEnemyHp = 3;
+              if (((st.rcEnemyHp as number) || 0) <= 0) {
+                const resp = ((st.rcEnemyRespawn as number) || 0) - 1;
+                st.rcEnemyRespawn = resp;
+                if (resp <= 0) {
+                  const spots: [number, number][] = [[10.5, 6.5], [4.5, 11.5], [12.5, 12.5], [8.5, 7.5]];
+                  const pick = spots[((st.rcKills as number) || 0) % spots.length];
+                  st.rcEnemyX = pick[0];
+                  st.rcEnemyY = pick[1];
+                  st.rcEnemyHp = 3;
+                }
+              } else if (cfg.mode === 'fps') {
+                const ex = (st.rcEnemyX as number) ?? 8.5;
+                const ey = (st.rcEnemyY as number) ?? 7.5;
+                const distToP = Math.hypot(nx - ex, ny - ey);
+                if (distToP > 1.8 && distToP < 8.5) {
+                  const enx = ex + ((nx - ex) / distToP) * 0.03;
+                  const eny = ey + ((ny - ey) / distToP) * 0.03;
+                  if (canWalk(enx, ey)) st.rcEnemyX = enx;
+                  if (canWalk(ex, eny)) st.rcEnemyY = eny;
+                }
               }
             } else {
-              const ex = (st.rcEnemyX as number) ?? 8.5;
-              const ey = (st.rcEnemyY as number) ?? 7.5;
-              const distToP = Math.hypot(nx - ex, ny - ey);
-              if (distToP > 1.8 && distToP < 8.5) {
-                const enx = ex + ((nx - ex) / distToP) * 0.03;
-                const eny = ey + ((ny - ey) / distToP) * 0.03;
-                if (canWalk(enx, ey)) st.rcEnemyX = enx;
-                if (canWalk(ex, eny)) st.rcEnemyY = eny;
-              }
+              st.rcFireTimer = 0;
+              st.rcPrevFire = fire ? 1 : 0;
+              st.rcSfx = 0;
             }
           }
 
           if (rowIdx === 0) {
-            castRayColumn(st, colIdx);
+            castRayColumn(st, colIdx, cfg);
           }
-          const pixelCol = shadeRaycastPixel(st, colIdx, rowIdx);
+          const pixelCol = shadeRaycastPixel(st, colIdx, rowIdx, cfg);
           st.rcPx = BigInt(colIdx);
           st.rcPy = BigInt(rowIdx);
           st.rcCol = BigInt(pixelCol);
@@ -2549,6 +3003,136 @@ export function evaluateSequentialEdges(compList: LogicComponent[]): boolean {
             st.animPx = nextIdx & 63;
             st.animPy = nextIdx >> 6;
           }
+          anyChanged = true;
+        }
+        st.prevClk = clkVal;
+        break;
+      }
+      case 'PULSE_BURST': {
+        const fallingEdge = st.prevClk === 1 && clkVal === 0;
+        if (bit(pv.rst) === 1) {
+          if ((st.burstRem || 0) !== 0) anyChanged = true;
+          st.burstRem = 0;
+        } else if (fallingEdge && (st.burstRem || 0) > 0) {
+          st.burstRem = (st.burstRem || 1) - 1;
+          anyChanged = true;
+        }
+        st.prevClk = clkVal;
+        break;
+      }
+      case 'SHIFT_BIDIR_N': {
+        const old = st.regBig ?? 0n;
+        if (bit(pv.rst) === 1) {
+          st.regBig = 0n;
+        } else if (risingEdge) {
+          const op = Number(toUintN(pv.op, 2)) & 3;
+          if (op === 1) {
+            st.regBig = BigInt.asUintN(b, (old >> 1n) | (BigInt(bit(pv.sr_in)) << BigInt(b - 1)));
+          } else if (op === 2) {
+            st.regBig = BigInt.asUintN(b, (old << 1n) | BigInt(bit(pv.sl_in)));
+          } else if (op === 3) {
+            st.regBig = toUintN(pv.d, b);
+          }
+        }
+        if (st.regBig !== old) anyChanged = true;
+        st.prevClk = clkVal;
+        break;
+      }
+      case 'ONE_SHOT_MONO': {
+        const old = st.monoRem || 0;
+        const trg = bit(pv.trg);
+        const trgRise = (st.prevTrg || 0) === 0 && trg === 1;
+        const durPin = Number(toUintN(pv.dur, b));
+        const dur = durPin > 0 ? durPin : Math.max(1, comp.modBase || 8);
+        if (bit(pv.rst) === 1) {
+          st.monoRem = 0;
+        } else if (trgRise) {
+          st.monoRem = dur;
+        } else if (risingEdge && old > 0) {
+          st.monoRem = old - 1;
+        }
+        st.prevTrg = trg;
+        if ((st.monoRem || 0) !== old) anyChanged = true;
+        st.prevClk = clkVal;
+        break;
+      }
+      case 'FREQ_METER_N': {
+        const sig = bit(pv.sig);
+        const sigRise = (st.prevSig || 0) === 0 && sig === 1;
+        const win = Math.max(1, Math.min(255, Number(toUintN(pv.win, 8)) || 16));
+        if (bit(pv.rst) === 1) {
+          st.freqCount = 0;
+          st.freqLatch = 0;
+          st.freqWinTicks = 0;
+          st.q = 0;
+          anyChanged = true;
+        } else {
+          if (sigRise) st.freqCount = (st.freqCount || 0) + 1;
+          if (risingEdge) {
+            const ticks = (st.freqWinTicks || 0) + 1;
+            if (ticks >= win) {
+              st.freqLatch = st.freqCount || 0;
+              st.freqCount = 0;
+              st.freqWinTicks = 0;
+              st.q = 1;
+            } else {
+              st.freqWinTicks = ticks;
+              st.q = 0;
+            }
+            anyChanged = true;
+          }
+        }
+        st.prevSig = sig;
+        st.prevClk = clkVal;
+        break;
+      }
+      case 'NEOPIXEL_STRIP': {
+        if (!Array.isArray(st.neoColors) || st.neoColors.length !== 8) st.neoColors = new Array(8).fill(0);
+        if (bit(pv.clr) === 1) {
+          if (st.neoColors.some(v => v !== 0)) anyChanged = true;
+          st.neoColors.fill(0);
+        } else if (risingEdge && bit(pv.we) === 1) {
+          const idx = Number(toUintN(pv.idx, 3)) & 7;
+          const rgb = Number(toUintN(pv.rgb, 24)) & 0xffffff;
+          if (st.neoColors[idx] !== rgb) anyChanged = true;
+          st.neoColors[idx] = rgb;
+        }
+        st.prevClk = clkVal;
+        break;
+      }
+      case 'STEPPER_DRV': {
+        if (bit(pv.rst) === 1) {
+          if ((st.stepPos || 0) !== 0) anyChanged = true;
+          st.stepPos = 0;
+        } else {
+          const seq = [0b1000, 0b1100, 0b0100, 0b0110, 0b0010, 0b0011, 0b0001, 0b1001];
+          const phase = (bit(pv.a) << 3) | (bit(pv.b) << 2) | (bit(pv.an) << 1) | bit(pv.bn);
+          const targetIdx = seq.indexOf(phase);
+          if (targetIdx >= 0) {
+            const cur = (st.stepPos || 0) & 255;
+            const curMod = cur & 7;
+            if (targetIdx !== curMod) {
+              const cw = (targetIdx - curMod + 8) % 8;
+              const ccw = (curMod - targetIdx + 8) % 8;
+              if (cw <= 2) st.stepPos = (cur + cw) & 255;
+              else if (ccw <= 2) st.stepPos = (cur - ccw + 256) & 255;
+              anyChanged = true;
+            }
+          }
+        }
+        break;
+      }
+      case 'OSCOPE_XY': {
+        if (!Array.isArray(st.xyPts)) st.xyPts = [];
+        if (bit(pv.clr) === 1) {
+          if (st.xyPts.length > 0) anyChanged = true;
+          st.xyPts = [];
+        } else if (risingEdge && bit(pv.pen) === 1) {
+          const px = Number(toUintN(pv.x, 6)) & 63;
+          const py = Number(toUintN(pv.y, 6)) & 63;
+          const pt = px | (py << 6);
+          st.xyPts.push(pt);
+          if (st.xyPts.length > 384) st.xyPts.shift();
           anyChanged = true;
         }
         st.prevClk = clkVal;

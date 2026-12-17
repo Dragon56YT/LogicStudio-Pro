@@ -3,6 +3,19 @@
 Todos los cambios notables de **LogicStudio Pro** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [1.0.0] - 2026-12-03
+
+### Añadido
+- **Motor de simulación en Web Worker**: protocolo tipado (`sim.worker.ts` + `SimulationBridge`) con soporte completo de `BigInt`, transferencia cero-copia del framebuffer VGA, sincronización parcial de entradas, watchdog ante bloqueos y respaldo síncrono automático.
+- **Gestor de Proyectos Locales y Guardado Seguro**: administración multi-proyecto (`ProjectsModal`) con creación, apertura, renombrado inline, duplicación, eliminación, exportación `.lspro`, aviso ante cambios sin guardar (`confirm-unsaved-modal` + `beforeunload`), tolerancia a `QuotaExceededError` y recuperación ante autoguardado corrupto.
+- **Biblioteca Global y Edición Interna de Custom ICs**: persistencia global de Custom ICs (`logicstudio_pro_v1_custom_ics`), entrada al editor interno con doble clic / Inspector / Biblioteca, barra de navegación *breadcrumb* (`Guardar y volver` / `Descartar`) y resincronización automática de pines y cables en todas las instancias del circuito.
+- **Interfaz Bilingüe Completa (ES / EN)**: cambio instantáneo desde la barra superior (`ES`/`EN`) y Ajustes, sincronizado con `<html lang>`.
+- **ErrorBoundary con Rescate de Circuito**: pantalla de recuperación ante fallos de renderizado con descarga directa de copia `.lspro` desde el autoguardado local.
+
+### Mejorado
+- **Modularización progresiva del controlador**: extracción de comandos de lienzo a `src/ui/canvasCommands.ts`, gestión de proyectos en `src/ui/projectManager.ts` y gestión de subcircuitos en `src/ui/customIcManager.ts`.
+- **Formato `.lspro` v1.0 y Accesibilidad**: cabecera `version: "1.0"` 100% retrocompatible con `.lspro` `0.3` y `0.4`, y anillos `:focus-visible` consistentes en los tres temas visuales.
+
 ## [Beta 0.4] - 2026-11-27
 
 ### Añadido

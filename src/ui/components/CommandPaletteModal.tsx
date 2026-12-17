@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../i18n';
 import { filterCommandPaletteEntries } from '../studioHelpers';
 import { StudioActions, StudioUIState } from '../studioTypes';
 import { ModalShell } from './ModalShell';
@@ -10,6 +11,7 @@ interface CommandPaletteModalProps {
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ state, actions }) => {
   const open = state.activeModal === 'cmd-palette-modal';
+  const lang = state.language;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const [query, setQuery] = useState('');
@@ -18,7 +20,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ state,
   const allEntries = useMemo(() => {
     if (!open) return [];
     return actions.getCommandPaletteEntries();
-  }, [open, actions, state.components.length]);
+  }, [open, actions, state.components.length, lang]);
 
   const items = useMemo(
     () => filterCommandPaletteEntries(allEntries, query, 16),
@@ -79,8 +81,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ state,
       id="cmd-palette-modal"
       open={open}
       onClose={actions.closeModal}
-      title={<span>Paleta Rápida de Comandos y Componentes</span>}
-      closeLabel="Cerrar paleta de comandos"
+      title={<span>{t(lang, 'cmd.title')}</span>}
+      closeLabel={t(lang, 'common.close')}
       initialFocusRef={inputRef}
     >
       <input
@@ -90,8 +92,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ state,
         className="input-control"
         style={{ height: 36, fontSize: 13 }}
         value={query}
-        placeholder="Escribe un componente (ALU_N, TUNNEL, VGA_SCREEN...) o acción..."
-        aria-label="Buscar comando o componente"
+        placeholder={t(lang, 'cmd.placeholder')}
+        aria-label={t(lang, 'cmd.title')}
         aria-activedescendant={activeItem ? `cmd-opt-${activeItem.id}` : undefined}
         onChange={e => {
           setQuery(e.target.value);
@@ -103,12 +105,12 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ state,
         ref={listRef}
         id="cmd-palette-list"
         role="listbox"
-        aria-label="Resultados de paleta"
+        aria-label={t(lang, 'cmd.title')}
         style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 290, overflowY: 'auto' }}
       >
         {items.length === 0 ? (
           <div style={{ padding: 14, textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-            Sin comandos ni componentes que coincidan con "{query}".
+            {lang === 'en' ? `No matches for "${query}".` : `Sin comandos ni componentes que coincidan con "${query}".`}
           </div>
         ) : (
           items.map((item, idx) => (
@@ -129,8 +131,8 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({ state,
         )}
       </div>
       <div style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
-        <span>Usa ↑ / ↓ para navegar · Enter para ejecutar</span>
-        <span className="mono">{items.length} resultados</span>
+        <span>{t(lang, 'cmd.footerHint')}</span>
+        <span className="mono">{t(lang, 'cmd.resultsCount', { n: items.length })}</span>
       </div>
     </ModalShell>
   );

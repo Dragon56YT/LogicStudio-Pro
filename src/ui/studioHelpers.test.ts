@@ -17,7 +17,7 @@ test('sanitizeExportFilename normalizes names and preserves target extension', (
   assert.equal(sanitizeExportFilename('Mi Sumador 64b', 'lspro'), 'Mi_Sumador_64b.lspro');
   assert.equal(sanitizeExportFilename('captura.png', 'png'), 'captura.png');
   assert.equal(sanitizeExportFilename('alu/v2:test.circ', 'circ'), 'alu_v2_test.circ');
-  assert.equal(sanitizeExportFilename('   ', 'lspro'), 'circuito_logicstudio_beta04.lspro');
+  assert.equal(sanitizeExportFilename('   ', 'lspro'), 'circuito_logicstudio_v1.lspro');
 });
 
 test('findDuplicateLabels detects case-insensitive duplicate labels and ignores unique ones', () => {

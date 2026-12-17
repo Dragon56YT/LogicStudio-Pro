@@ -3,6 +3,7 @@ export type WireStyle = 'bezier' | 'orthogonal';
 export type WireVisibilityMode = 'all' | 'dim_inactive' | 'selected_only';
 export type NavigationMode = 'auto' | 'trackpad' | 'mouse';
 export type QualityMode = 'auto' | 'high' | 'low' | 'eco';
+export type TouchTool = 'select' | 'pan' | 'wire' | 'erase';
 
 export type PinSignal = number | bigint | 'Z' | 'ERR';
 
@@ -97,12 +98,47 @@ export interface ComponentInternalState {
   animPx?: number;
   animPy?: number;
   animStep?: number;
+  rcMap?: Uint8Array | number[];
+  rcX?: number;
+  rcY?: number;
+  rcAng?: number;
+  rcHitDist?: number;
+  rcKills?: number;
+  rcColIdx?: number;
+  rcEnemyHp?: number;
+  rcEnemyX?: number;
+  rcEnemyY?: number;
+  neoColors?: number[];
+  xyPts?: number[];
+  stepPos?: number;
+  burstRem?: number;
+  monoRem?: number;
+  freqCount?: number;
+  freqLatch?: number;
+  freqWinTicks?: number;
+  prevTrg?: number;
+  keypadVal?: number;
+  keypadDown?: number;
   [key: string]: unknown;
 }
 
 export interface SubNetlistState {
   components: LogicComponent[];
   wires: Wire[];
+}
+
+export type RaycastMode = 'fps' | 'explorer' | 'architectural' | 'radar_depth';
+export type RaycastPalette = 'doom' | 'cyber' | 'blueprint' | 'mono';
+
+export interface RaycastConfig {
+  mode: RaycastMode;
+  fovDeg: number; // 45..110
+  moveSpeed: number; // 0.05..0.35
+  turnSpeed: number; // 0.03..0.20
+  palette: RaycastPalette;
+  showHud: boolean;
+  showEntities: boolean;
+  texturedWalls: boolean;
 }
 
 export interface LogicComponent {
@@ -120,7 +156,9 @@ export interface LogicComponent {
   sliceHi?: number;
   sliceLo?: number;
   signedMode?: boolean;
+  msbFirst?: boolean;
   modBase?: number;
+  rayConfig?: RaycastConfig;
   groupId?: string;
   groupName?: string;
   groupColor?: string;
@@ -196,6 +234,7 @@ export interface AppSettings {
   defaultBitWidth: number;
   clockMultiplier: number;
   ecoMode?: boolean;
+  showTouchDock?: 'auto' | 'always' | 'off';
 }
 
 export interface CatalogItem {
@@ -300,6 +339,7 @@ export interface LsProCircuitFile {
   version: string;
   app: string;
   author?: string;
+  projectName?: string;
   savedAt?: string;
   components: LogicComponent[];
   wires: Wire[];
@@ -311,12 +351,14 @@ export function exportLsProData(payload: {
   wires: Wire[];
   customICs?: CustomICDef[];
   author?: string;
+  projectName?: string;
 }): string {
   const file: LsProCircuitFile = {
     format: 'logicstudio-pro',
-    version: '0.4',
-    app: 'LogicStudio Pro Beta 0.4',
+    version: '1.0',
+    app: 'LogicStudio Pro 1.0',
     author: payload.author || 'Alejandro Arbós Gómez',
+    projectName: payload.projectName,
     savedAt: new Date().toISOString(),
     components: payload.components,
     wires: payload.wires,

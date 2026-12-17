@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { t } from '../i18n';
 import { findDuplicateLabels } from '../studioHelpers';
 import { StudioActions, StudioUIState } from '../studioTypes';
 import { ModalShell } from './ModalShell';
@@ -10,12 +11,13 @@ interface CustomICModalProps {
 
 export const CustomICModal: React.FC<CustomICModalProps> = ({ state, actions }) => {
   const open = state.activeModal === 'custom-ic-modal';
+  const lang = state.language;
   const nameRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState('MI_CHIP_01');
 
   useEffect(() => {
-    if (open) setName('MI_CHIP_01');
-  }, [open]);
+    if (open) setName(lang === 'en' ? 'MY_CHIP_01' : 'MI_CHIP_01');
+  }, [open, lang]);
 
   const inputs = useMemo(
     () => state.components.filter(c => ['SWITCH', 'BUTTON', 'HIGH', 'LOW', 'CONST_N'].includes(c.type)),
@@ -41,36 +43,31 @@ export const CustomICModal: React.FC<CustomICModalProps> = ({ state, actions }) 
       id="custom-ic-modal"
       open={open}
       onClose={actions.closeModal}
-      title={<span>Empaquetar como Chip Integrado (Custom IC)</span>}
-      closeLabel="Cerrar creador de IC"
+      title={<span>{t(lang, 'ic.modalTitle')}</span>}
+      closeLabel={t(lang, 'ic.closeLabel')}
       initialFocusRef={nameRef}
       footer={
         <>
           <button type="button" className="btn" onClick={actions.closeModal}>
-            Cancelar
+            {t(lang, 'common.cancel')}
           </button>
           <button
             id="btn-confirm-custom-ic"
             type="button"
             className="btn btn-accent"
             disabled={!canBuild}
-            title={canBuild ? '' : 'Necesitas al menos 1 entrada y 1 salida LED/Sonda/Display'}
             onClick={submit}
           >
-            Guardar en Mis Chips (IC)
+            {t(lang, 'ic.saveBtn')}
           </button>
         </>
       }
     >
-      <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-        Convierte el circuito actual del lienzo en un bloque integrado reutilizable. Las entradas (
-        <span className="mono">SWITCH / BUTTON / HIGH / LOW / CONST_N</span>) serán los pines izquierdos y las salidas (
-        <span className="mono">LED / PROBE / HEX_DISPLAY_N</span>) serán los pines derechos.
-      </p>
+      <p style={{ color: 'var(--text-secondary)', fontSize: 12 }}>{t(lang, 'ic.desc')}</p>
 
       <div className="field-group">
         <label className="field-label" htmlFor="custom-ic-name">
-          Nombre del Chip IC (máx. 14 caracteres)
+          {t(lang, 'ic.nameLabel')}
         </label>
         <input
           ref={nameRef}
@@ -100,22 +97,30 @@ export const CustomICModal: React.FC<CustomICModalProps> = ({ state, actions }) 
         }}
       >
         <div>
-          • Pines de Entrada detectados: <strong>{inputs.length}</strong> (
-          {inputs.map((c, i) => c.label || `IN${i}`).join(', ') || 'Ninguno'})
+          • {t(lang, 'ic.inputsDetected')} <strong>{inputs.length}</strong> (
+          {inputs.map((c, i) => c.label || `IN${i}`).join(', ') || t(lang, 'ic.none')})
         </div>
         <div style={{ marginTop: 4 }}>
-          • Pines de Salida detectados: <strong>{outputs.length}</strong> (
-          {outputs.map((c, i) => c.label || `OUT${i}`).join(', ') || 'Ninguno'})
+          • {t(lang, 'ic.outputsDetected')} <strong>{outputs.length}</strong> (
+          {outputs.map((c, i) => c.label || `OUT${i}`).join(', ') || t(lang, 'ic.none')})
         </div>
       </div>
 
       {hasDuplicates && (
         <div id="custom-ic-dup-warning" className="custom-ic-dup-warn" role="alert">
-          <strong>⚠ Etiquetas duplicadas detectadas</strong>
+          <strong>{t(lang, 'ic.dupTitle')}</strong>
           <div>
-            {dupInputs.length > 0 && <span>Entradas repetidas: {dupInputs.join(', ')}. </span>}
-            {dupOutputs.length > 0 && <span>Salidas repetidas: {dupOutputs.join(', ')}. </span>}
-            <span>Renómbralas con F2 o en el Inspector para evitar pines ambiguos en tu chip.</span>
+            {dupInputs.length > 0 && (
+              <span>
+                {t(lang, 'ic.dupIns')} {dupInputs.join(', ')}.{' '}
+              </span>
+            )}
+            {dupOutputs.length > 0 && (
+              <span>
+                {t(lang, 'ic.dupOuts')} {dupOutputs.join(', ')}.{' '}
+              </span>
+            )}
+            <span>{t(lang, 'ic.dupHelp')}</span>
           </div>
         </div>
       )}

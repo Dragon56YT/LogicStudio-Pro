@@ -12,10 +12,11 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ state, actions }) => {
     return <div id="context-menu" className="context-menu hidden" />;
   }
 
+  const estH = Math.min(280, contextMenu.items.length * 36 + 16);
   const maxW = typeof window !== 'undefined' ? window.innerWidth - 230 : contextMenu.x;
-  const maxH = typeof window !== 'undefined' ? window.innerHeight - 240 : contextMenu.y;
+  const maxH = typeof window !== 'undefined' ? window.innerHeight - estH - 8 : contextMenu.y;
   const left = Math.max(6, Math.min(maxW, contextMenu.x));
-  const top = Math.max(6, Math.min(maxH, contextMenu.y));
+  const top = Math.max(6, Math.min(Math.max(6, maxH), contextMenu.y));
 
   return (
     <div id="context-menu" className="context-menu" role="menu" style={{ left, top }}>

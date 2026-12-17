@@ -5,10 +5,14 @@ import type {
   CustomICDef,
   LogicComponent,
   ThemeId,
+  TouchTool,
   Wire,
   WireStyle,
   WireVisibilityMode
 } from '../engine/types';
+import type { EditingIcSummary } from './customIcManager';
+import type { LanguageCode } from './i18n';
+import type { ProjectMeta } from './projectManager';
 
 export type ModalId =
   | 'bool-synth-modal'
@@ -24,6 +28,8 @@ export type ModalId =
   | 'credits-modal'
   | 'confirm-clear-modal'
   | 'export-modal'
+  | 'projects-modal'
+  | 'confirm-unsaved-modal'
   | null;
 
 export type ExportKind = 'lspro' | 'png' | 'circ';
@@ -78,7 +84,13 @@ export interface ProbeHudSnapshot {
   history: number[];
 }
 
+export interface PendingUnsavedConfirm {
+  projectName: string;
+}
+
 export interface StudioUIState {
+  language: LanguageCode;
+  workerActive: boolean;
   theme: ThemeId;
   presetId: string;
   simRunning: boolean;
@@ -88,6 +100,10 @@ export interface StudioUIState {
   wireVisibility: WireVisibilityMode;
   probeMode: boolean;
   soundEnabled: boolean;
+  touchTool: TouchTool;
+  isTouchViewport: boolean;
+  isCompactViewport: boolean;
+  isWiringPending: boolean;
 
   canUndo: boolean;
   canRedo: boolean;
@@ -102,6 +118,14 @@ export interface StudioUIState {
   hasUnexportedChanges: boolean;
   conflicts: ConflictTarget[];
   conflictCursor: number;
+
+  projects: ProjectMeta[];
+  activeProjectId: string | null;
+  activeProjectName: string;
+  hasUnsavedProjectChanges: boolean;
+  storageRecoveryNotice: string | null;
+  editingIC: EditingIcSummary | null;
+  pendingUnsavedConfirm: PendingUnsavedConfirm | null;
 
   analyzerOpen: boolean;
   analyzerPaused: boolean;
@@ -148,6 +172,9 @@ export interface StudioUIState {
 }
 
 export interface StudioActions {
+  setLanguage: (lang: LanguageCode) => void;
+  toggleLanguage: () => void;
+
   loadPreset: (key: string) => void;
   toggleSim: () => void;
   stepSim: () => void;
@@ -167,6 +194,25 @@ export interface StudioActions {
   openTruthTable: () => void;
   exportTruthTableCsv: () => void;
   injectTruthTableRow: (usedInputIds: string[], inBits: number[]) => void;
+
+  // Projects & Safe Persistence
+  saveActiveProject: (customName?: string) => void;
+  createProjectFromCurrent: (name: string) => void;
+  createBlankProject: (name: string) => void;
+  openProject: (id: string) => void;
+  renameProject: (id: string, newName: string) => void;
+  duplicateProject: (id: string) => void;
+  deleteProject: (id: string) => void;
+  exportProjectLsPro: (id: string) => void;
+  dismissRecoveryNotice: () => void;
+  resolveUnsavedConfirm: (choice: 'save' | 'discard' | 'cancel') => void;
+
+  // Custom IC Global Library & Internal Editor
+  createCustomIC: (name: string) => void;
+  enterCustomICEditor: (targetId: string, isIcDefId?: boolean) => void;
+  saveAndExitCustomICEditor: () => void;
+  discardAndExitCustomICEditor: () => void;
+  deleteCustomIC: (icDefId: string) => void;
 
   toggleAnalyzer: () => void;
   toggleAnalyzerPause: () => void;
@@ -197,7 +243,6 @@ export interface StudioActions {
   jumpToNextConflict: () => void;
 
   synthesizeBoolean: (expr: string) => void;
-  createCustomIC: (name: string) => void;
   getCommandPaletteEntries: () => CommandPaletteEntry[];
 
   // Challenges
@@ -238,11 +283,15 @@ export interface StudioActions {
   duplicateSelection: () => void;
   deleteSelection: () => void;
   resetChipState: (compId: string) => void;
+  swapComponentType: (compId: string, newType: string) => void;
   openMemoryEditor: (compId: string) => void;
   exportChipSnippet: (compId: string) => void;
   showToast: (msg: string, type?: 'info' | 'warn') => void;
 
-  // Context menu & Onboarding
+  // Context menu & Onboarding & Mobile Touch UX
+  setTouchTool: (tool: TouchTool) => void;
+  cancelWiring: () => void;
+  wireSwitchesToBusPacker: (compId: string) => void;
   hideContextMenu: () => void;
   setOnboardingStep: (step: number | null) => void;
   dismissOnboarding: () => void;

@@ -2,8 +2,8 @@
   "name": "LogicStudio Pro",
   "slug": "logicstudio-pro",
   "author": "Alejandro Arbós Gómez",
-  "short_description": "Simulador lógico digital de 1 a 64 bits con LogicScript v2, VGA RGB332, DOOM 3D, Academia desde 0 y 144 bloques.",
-  "what_it_does": "LogicStudio Pro (Beta 0.4) es un laboratorio interactivo de electrónica digital y arquitectura de computadores en tiempo real. Incluye 144 componentes escalables de 1 a 64 bits (ALUs, memorias RAM/ROM con editor visual Hex/DOOM/partitura, pantallas VGA 64×48 y LCD, audio WebAudio y raycaster DOOM 3D), además de un lenguaje propio (LogicScript v2) con prompt para IA, Modo Aprendizaje desde 0 (10 lecciones), 32 retos con validación automática, agrupación visual, cables articulados y formato nativo .lspro.",
+  "short_description": "Simulador lógico digital 1–64b (v1.0) con Web Worker, proyectos locales, Custom ICs editables, LogicScript v2, VGA RGB332, DOOM 3D e interfaz bilingüe ES/EN.",
+  "what_it_does": "LogicStudio Pro 1.0 es un laboratorio interactivo de electrónica digital y arquitectura de computadores en tiempo real. Ejecuta la simulación continua en Web Worker, gestiona múltiples proyectos locales con guardado seguro y recuperación ante fallos, permite editar internamente Custom ICs globales con resincronización en vivo y ofrece interfaz bilingüe ES/EN junto a 144 bloques de 1 a 64 bits, LogicScript v2, Academia desde 0 (10 lecciones), 32 retos, VGA 64×48 y DOOM 3D.",
   "tool": "AI Studio",
   "stack": [
     "React",
@@ -38,8 +38,13 @@
   "status_override": "activo",
   "license": "MIT",
   "created_at": "2026-11-27T10:53:00Z",
-  "updated_at": "2026-11-29T19:40:00Z",
+  "updated_at": "2026-12-03T13:30:00Z",
   "changelog": [
+    {
+      "date": "2026-12-03 13:30",
+      "author": "Alejandro Arbós Gómez",
+      "summary": "Lanzamiento Versión 1.0: motor de simulación desacoplado en Web Worker con fallback síncrono, Gestor de Proyectos Locales con protección anti-pérdida y recuperación ante fallos, librería global de Custom ICs con editor interno por breadcrumb y resincronización en vivo, interfaz bilingüe ES/EN, ErrorBoundary y formato .lspro v1.0 retrocompatible."
+    },
     {
       "date": "2026-11-29 19:40",
       "author": "Alejandro Arbós Gómez",

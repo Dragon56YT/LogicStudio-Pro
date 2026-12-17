@@ -19,6 +19,82 @@ interface MemModalProps {
 }
 
 type MemTab = 'hex' | 'doom' | 'music' | 'guide';
+type VisualMode = 'tilemap' | 'rgb332';
+type MusicEncoding = 'tone16' | 'raw';
+
+const CHROMATIC_SEMITONES = [
+  { nameEs: 'Do', nameEn: 'C', semi: 0 },
+  { nameEs: 'Do#', nameEn: 'C#', semi: 1 },
+  { nameEs: 'Re', nameEn: 'D', semi: 2 },
+  { nameEs: 'Re#', nameEn: 'D#', semi: 3 },
+  { nameEs: 'Mi', nameEn: 'E', semi: 4 },
+  { nameEs: 'Fa', nameEn: 'F', semi: 5 },
+  { nameEs: 'Fa#', nameEn: 'F#', semi: 6 },
+  { nameEs: 'Sol', nameEn: 'G', semi: 7 },
+  { nameEs: 'Sol#', nameEn: 'G#', semi: 8 },
+  { nameEs: 'La', nameEn: 'A', semi: 9 },
+  { nameEs: 'La#', nameEn: 'A#', semi: 10 },
+  { nameEs: 'Si', nameEn: 'B', semi: 11 }
+];
+
+const RGB332_QUICK_SWATCHES = [
+  0x00, // Black
+  0xff, // White
+  0xe0, // Red
+  0x1c, // Green
+  0x03, // Blue
+  0xfc, // Yellow
+  0x1f, // Cyan
+  0xe3  // Magenta
+];
+
+// RISC-16 opcode helpers matching studioHelpers disassembleRisc16:
+// op[15:12], rd[11:9], ra[8:6], imm6[5:0], ldi: rd[11:9] + imm9[8:0], jmp: addr[11:0]
+const encLdi = (rd: number, imm9: number) => (1 << 12) | ((rd & 7) << 9) | (imm9 & 0x1ff);
+const encAlu = (op: number, rd: number, ra: number, imm6: number) =>
+  ((op & 15) << 12) | ((rd & 7) << 9) | ((ra & 7) << 6) | (imm6 & 0x3f);
+const encJmp = (op: number, addr: number) => ((op & 15) << 12) | (addr & 0xfff);
+
+const RISC_PRESETS: Array<{ id: string; es: string; en: string; words: number[] }> = [
+  {
+    id: 'counter',
+    es: 'Contador 0..N',
+    en: 'Counter 0..N',
+    words: [
+      encLdi(1, 0),      // 0: LDI R1, 0x0
+      encLdi(2, 1),      // 1: LDI R2, 0x1
+      encAlu(2, 1, 2, 1),// 2: ADD R1, R2, #1
+      encAlu(14, 1, 0, 0),// 3: ST R1, R0, #0
+      encJmp(10, 2)      // 4: JMP 0x2
+    ]
+  },
+  {
+    id: 'fib',
+    es: 'Fibonacci Loop',
+    en: 'Fibonacci Loop',
+    words: [
+      encLdi(1, 0),      // 0: LDI R1, 0x0
+      encLdi(2, 1),      // 1: LDI R2, 0x1
+      encAlu(2, 3, 1, 0),// 2: ADD R3, R1, #0
+      encAlu(2, 3, 2, 0),// 3: ADD R3, R2, #0
+      encAlu(2, 1, 2, 0),// 4: ADD R1, R2, #0
+      encAlu(2, 2, 3, 0),// 5: ADD R2, R3, #0
+      encJmp(10, 2)      // 6: JMP 0x2
+    ]
+  },
+  {
+    id: 'branch',
+    es: 'Bucle Condicional',
+    en: 'Conditional Loop',
+    words: [
+      encLdi(1, 10),     // 0: LDI R1, 0xA
+      encAlu(3, 1, 0, 1),// 1: SUB R1, R0, #1
+      encAlu(9, 1, 0, 0),// 2: CMP R1, R0, #0
+      encJmp(12, 1),     // 3: JNZ 0x1
+      0xf000             // 4: HALT
+    ]
+  }
+];
 
 function ensureMem(comp: LogicComponent): { mem: (number | bigint)[]; ab: number; b: number; size: number } {
   const ab = Math.max(4, Math.min(16, comp.addrBits || 8));
@@ -40,12 +116,19 @@ function getActiveReadAddr(comp: LogicComponent, ab: number, size: number): numb
   return Number(toUintN(raw, ab)) & (size - 1);
 }
 
+function tilePreviewColor(val: number): string {
+  if (val < DOOM_TILE_META.length) return DOOM_TILE_META[val].color;
+  const hue = (val * 47) % 360;
+  return `hsl(${hue}, 68%, 42%)`;
+}
+
 export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
   const open = state.activeModal === 'mem-modal' && Boolean(state.memCompId);
   const comp = useMemo(
     () => (state.memCompId ? state.components.find(c => c.id === state.memCompId) || null : null),
     [state.memCompId, state.components, state.liveTick]
   );
+  const lang = state.language;
 
   const importRef = useRef<HTMLInputElement | null>(null);
   const cellInputRefs = useRef<Record<number, HTMLInputElement | null>>({});
@@ -53,10 +136,21 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
   const [activeTab, setActiveTab] = useState<MemTab>('hex');
   const [doomBrush, setDoomBrush] = useState(1);
   const [doomPainting, setDoomPainting] = useState(false);
+  const [visualMode, setVisualMode] = useState<VisualMode>('tilemap');
+  const [visualDimKey, setVisualDimKey] = useState<'8x8' | '16x16' | '16x12' | '32x24'>('16x16');
+  const [rgbR, setRgbR] = useState(0);
+  const [rgbG, setRgbG] = useState(7);
+  const [rgbB, setRgbB] = useState(3);
   const [doomCoordText, setDoomCoordText] = useState(
-    'Haz clic o arrastra para pintar el mapa 16×16 del Raycaster DOOM (addr = Y*16 + X).'
+    'Haz clic o arrastra para pintar celdas en memoria (addr = Y*Cols + X).'
   );
+
   const [musicWave, setMusicWave] = useState(0);
+  const [musicOctave, setMusicOctave] = useState(4);
+  const [musicCustomHz, setMusicCustomHz] = useState('440');
+  const [musicEncoding, setMusicEncoding] = useState<MusicEncoding>('tone16');
+  const [musicGate, setMusicGate] = useState(true);
+
   const [memPage, setMemPage] = useState(0);
   const [memPageSize, setMemPageSize] = useState(64);
   const [selectedAddr, setSelectedAddr] = useState(0);
@@ -64,6 +158,9 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
   const [searchInput, setSearchInput] = useState('');
   const [patternSelect, setPatternSelect] = useState('zero');
   const [batchInput, setBatchInput] = useState('');
+  const [fillFrom, setFillFrom] = useState('0x00');
+  const [fillTo, setFillTo] = useState('0x0F');
+  const [fillVal, setFillVal] = useState('0xFF');
   const [lastSearchQuery, setLastSearchQuery] = useState('');
   const [searchCursor, setSearchCursor] = useState(-1);
   const [matchedAddrs, setMatchedAddrs] = useState<Set<number>>(() => new Set());
@@ -97,10 +194,14 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
         id="mem-modal"
         open={false}
         onClose={actions.closeModal}
-        title={<span id="mem-modal-title">Programador Visual RAM / ROM</span>}
-        closeLabel="Cerrar editor de memoria"
+        title={
+          <span id="mem-modal-title">
+            {lang === 'en' ? 'Visual RAM / ROM Programmer' : 'Programador Visual RAM / ROM'}
+          </span>
+        }
+        closeLabel={lang === 'en' ? 'Close memory editor' : 'Cerrar editor de memoria'}
         wide
-        maxWidth={880}
+        maxWidth={900}
       >
         <div />
       </ModalShell>
@@ -128,6 +229,30 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
 
   const rTxt = readAddr !== null ? `0x${readAddr.toString(16).toUpperCase().padStart(addrDigits, '0')}` : '—';
   const wTxt = lastWrite !== null && lastWrite >= 0 ? `0x${lastWrite.toString(16).toUpperCase().padStart(addrDigits, '0')}` : '—';
+
+  const dimSpec =
+    visualDimKey === '8x8'
+      ? { cols: 8, rows: 8 }
+      : visualDimKey === '16x12'
+      ? { cols: 16, rows: 12 }
+      : visualDimKey === '32x24'
+      ? { cols: 32, rows: 24 }
+      : { cols: 16, rows: 16 };
+  const visualCols = dimSpec.cols;
+  const visualRows = dimSpec.rows;
+  const visualCellsCount = Math.min(visualCols * visualRows, size);
+  const rgbColorByte = ((rgbR & 7) << 5) | ((rgbG & 7) << 2) | (rgbB & 3);
+
+  const parseFlexNum = (raw: string): number | null => {
+    const clean = raw.trim();
+    if (!clean) return null;
+    if (/^0x[0-9a-f]+$/i.test(clean) || /[a-f]/i.test(clean)) {
+      const n = parseInt(clean.replace(/^0x/i, ''), 16);
+      return Number.isNaN(n) ? null : n;
+    }
+    const n = parseInt(clean, 10);
+    return Number.isNaN(n) ? null : n;
+  };
 
   const jumpToAddress = (addr: number) => {
     const clamped = Math.max(0, Math.min(size - 1, addr));
@@ -173,14 +298,21 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
     }
     setMatchedAddrs(new Set(matches));
     if (matches.length === 0) {
-      actions.showToast(`Sin coincidencias para "${q}"`, 'warn');
+      actions.showToast(
+        lang === 'en' ? `No matches for "${q}"` : `Sin coincidencias para "${q}"`,
+        'warn'
+      );
       return;
     }
     const nextCursor = lastSearchQuery === q ? (searchCursor + 1) % matches.length : 0;
     setLastSearchQuery(q);
     setSearchCursor(nextCursor);
     jumpToAddress(matches[nextCursor]);
-    actions.showToast(`${matches.length} coincidencia(s) — mostrando #${nextCursor + 1}`);
+    actions.showToast(
+      lang === 'en'
+        ? `${matches.length} match(es) — showing #${nextCursor + 1}`
+        : `${matches.length} coincidencia(s) — mostrando #${nextCursor + 1}`
+    );
   };
 
   const applyPattern = (pattern: string) => {
@@ -226,7 +358,62 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
       }
     }, { saveHistory: true, evaluate: true });
     setCellDrafts({});
-    actions.showToast(`Patrón "${pattern}" aplicado a ${size} celdas`);
+    actions.showToast(
+      lang === 'en'
+        ? `Pattern "${pattern}" applied to ${size} cells`
+        : `Patrón "${pattern}" aplicado a ${size} celdas`
+    );
+  };
+
+  const applyRangeFill = () => {
+    const a0 = parseFlexNum(fillFrom);
+    const a1 = parseFlexNum(fillTo);
+    if (a0 === null || a1 === null) {
+      actions.showToast(lang === 'en' ? 'Invalid range bounds' : 'Límites de rango inválidos', 'warn');
+      return;
+    }
+    const lo = Math.max(0, Math.min(size - 1, Math.min(a0, a1)));
+    const hi = Math.max(0, Math.min(size - 1, Math.max(a0, a1)));
+    let vBig = 0n;
+    try {
+      const cleanVal = fillVal.trim();
+      vBig = /^0x/i.test(cleanVal) || /[a-f]/i.test(cleanVal)
+        ? BigInt('0x' + cleanVal.replace(/^0x/i, ''))
+        : BigInt(cleanVal || '0');
+    } catch {
+      actions.showToast(lang === 'en' ? 'Invalid fill value' : 'Valor inválido para rellenar', 'warn');
+      return;
+    }
+    const masked = toUintN(vBig, b);
+    actions.mutateCircuit(() => {
+      for (let i = lo; i <= hi; i++) mem[i] = masked;
+    }, { saveHistory: true, evaluate: true });
+    setCellDrafts({});
+    actions.showToast(
+      lang === 'en'
+        ? `Filled 0x${lo.toString(16).toUpperCase()}–0x${hi.toString(16).toUpperCase()}`
+        : `Rellenado 0x${lo.toString(16).toUpperCase()}–0x${hi.toString(16).toUpperCase()}`
+    );
+  };
+
+  const shiftMemory = (dir: -1 | 1) => {
+    actions.mutateCircuit(() => {
+      if (dir === -1) {
+        const first = mem[0];
+        for (let i = 0; i < size - 1; i++) mem[i] = mem[i + 1];
+        mem[size - 1] = first;
+      } else {
+        const last = mem[size - 1];
+        for (let i = size - 1; i > 0; i--) mem[i] = mem[i - 1];
+        mem[0] = last;
+      }
+    }, { saveHistory: true, evaluate: true });
+    setCellDrafts({});
+    actions.showToast(
+      lang === 'en'
+        ? `Shifted memory ${dir < 0 ? 'left (-1)' : 'right (+1)'}`
+        : `Memoria rotada ${dir < 0 ? 'izquierda (-1)' : 'derecha (+1)'}`
+    );
   };
 
   const importMemoryText = (raw: string) => {
@@ -277,16 +464,114 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
       }
     }, { saveHistory: true, evaluate: true });
     setCellDrafts({});
-    actions.showToast(isIntelHex ? `Intel HEX importado (${count} bytes)` : `Importadas ${count} posiciones desde archivo`);
+    actions.showToast(
+      isIntelHex
+        ? `Intel HEX: ${count} bytes`
+        : lang === 'en'
+        ? `Imported ${count} cells from file`
+        : `Importadas ${count} posiciones desde archivo`
+    );
   };
 
-  const paintDoomCell = (idx: number) => {
+  const paintVisualCell = (idx: number) => {
+    const valToWrite = visualMode === 'rgb332' ? rgbColorByte : Math.max(0, Math.min(255, doomBrush));
     actions.mutateCircuit(() => {
-      mem[idx] = toUintN(BigInt(doomBrush), b);
+      mem[idx] = toUintN(BigInt(valToWrite), b);
     }, { saveHistory: false, evaluate: true });
     setSelectedAddr(idx);
-    const meta = DOOM_TILE_META[doomBrush] || DOOM_TILE_META[0];
-    setDoomCoordText(`Celda (${idx & 15}, ${idx >> 4}) = Tile ${doomBrush} (${meta.name})`);
+    const x = idx % visualCols;
+    const y = Math.floor(idx / visualCols);
+    if (visualMode === 'rgb332') {
+      setDoomCoordText(
+        `(${x}, ${y}) • 0x${idx.toString(16).toUpperCase().padStart(addrDigits, '0')} = RGB332 0x${valToWrite
+          .toString(16)
+          .toUpperCase()
+          .padStart(2, '0')}`
+      );
+    } else {
+      const meta = DOOM_TILE_META[valToWrite];
+      setDoomCoordText(
+        `(${x}, ${y}) • 0x${idx.toString(16).toUpperCase().padStart(addrDigits, '0')} = Tile ${valToWrite}${
+          meta ? ` (${meta.name})` : ''
+        }`
+      );
+    }
+  };
+
+  const recordMusicHz = (hz: number) => {
+    const word =
+      musicEncoding === 'raw'
+        ? Math.max(0, Math.round(hz))
+        : encodeMusicWord(hz, musicWave, musicGate && hz > 0 ? 1 : 0);
+    actions.mutateCircuit(() => {
+      mem[safeSel] = toUintN(BigInt(word), b);
+    }, { saveHistory: true, evaluate: true });
+    setSelectedAddr((safeSel + 1) % size);
+  };
+
+  const auditionPhrase = (startAddr: number) => {
+    try {
+      const AC =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) {
+        actions.showToast(lang === 'en' ? 'WebAudio unavailable' : 'WebAudio no disponible', 'warn');
+        return;
+      }
+      const ctx = new AC();
+      const waveMap: OscillatorType[] = ['square', 'sawtooth', 'triangle', 'sine'];
+      const count = Math.min(16, size - startAddr);
+      let t0 = ctx.currentTime + 0.03;
+      let played = 0;
+      for (let k = 0; k < count; k++) {
+        const raw = Number(toUintN(mem[startAddr + k] as PinSignal, Math.min(32, b)));
+        const decoded =
+          musicEncoding === 'raw'
+            ? { freq: raw & 0xfff, wave: musicWave, gate: raw > 0 ? 1 : 0 }
+            : decodeMusicWord(raw);
+        if (decoded.gate && decoded.freq >= 20 && decoded.freq <= 4000) {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = waveMap[decoded.wave & 3] || 'square';
+          osc.frequency.setValueAtTime(decoded.freq, t0);
+          gain.gain.setValueAtTime(0.08, t0);
+          gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.14);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(t0);
+          osc.stop(t0 + 0.15);
+          played++;
+        }
+        t0 += 0.16;
+      }
+      setTimeout(() => {
+        void ctx.close().catch(() => {});
+      }, Math.max(500, count * 170));
+      if (played === 0) {
+        actions.showToast(
+          lang === 'en' ? 'Current 16 steps have no audible notes' : 'Los 16 pasos actuales están en silencio',
+          'warn'
+        );
+      }
+    } catch {
+      // Safe fallback in headless browsers
+    }
+  };
+
+  const loadRiscPreset = (preset: (typeof RISC_PRESETS)[number]) => {
+    actions.mutateCircuit(() => {
+      mem.fill(0n);
+      for (let i = 0; i < Math.min(size, preset.words.length); i++) {
+        mem[i] = toUintN(BigInt(preset.words[i]), b);
+      }
+    }, { saveHistory: true, evaluate: true });
+    setSelectedAddr(0);
+    setMemPage(0);
+    actions.showToast(
+      lang === 'en'
+        ? `Loaded RISC-16 preset "${preset.en}" (${preset.words.length} words)`
+        : `Programa RISC-16 "${preset.es}" cargado (${preset.words.length} instrucciones)`
+    );
   };
 
   const guideVal = Number(toUintN(mem[safeSel] as PinSignal, Math.min(32, b)));
@@ -302,40 +587,69 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
       onClose={actions.closeModal}
       title={
         <span id="mem-modal-title">
-          Programador {comp.type}{lbl} ({size} × {b}b) — Pág. {safePage + 1}/{totalPages}
+          {lang === 'en' ? 'Memory Studio' : 'Estudio de Memoria'} {comp.type}
+          {lbl} ({size} × {b}b) — {lang === 'en' ? 'P.' : 'Pág.'} {safePage + 1}/{totalPages}
         </span>
       }
-      closeLabel="Cerrar editor de memoria"
+      closeLabel={lang === 'en' ? 'Close memory editor' : 'Cerrar editor de memoria'}
       wide
-      maxWidth={880}
+      maxWidth={900}
       footer={
         <>
           <span style={{ marginRight: 'auto', fontSize: 11, color: 'var(--text-muted)' }}>
-            Cada edición queda en el historial Deshacer (Ctrl+Z).
+            {lang === 'en'
+              ? 'Every memory edit is saved in Undo history (Ctrl+Z).'
+              : 'Cada edición queda en el historial Deshacer (Ctrl+Z).'}
           </span>
           <button type="button" className="btn btn-accent" onClick={actions.closeModal}>
-            Listo
+            {lang === 'en' ? 'Done' : 'Listo'}
           </button>
         </>
       }
     >
       <div className="mem-tabs" role="tablist">
-        <button type="button" role="tab" aria-selected={activeTab === 'hex'} className={`mem-tab${activeTab === 'hex' ? ' active' : ''}`} onClick={() => setActiveTab('hex')}>
-          🔢 Editor Hex / ASCII
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'hex'}
+          className={`mem-tab${activeTab === 'hex' ? ' active' : ''}`}
+          onClick={() => setActiveTab('hex')}
+        >
+          🔢 {lang === 'en' ? 'Hex / ASCII Editor' : 'Editor Hex / ASCII'}
         </button>
-        <button type="button" role="tab" aria-selected={activeTab === 'doom'} className={`mem-tab${activeTab === 'doom' ? ' active' : ''}`} onClick={() => setActiveTab('doom')}>
-          🧱 Mapa DOOM 16×16
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'doom'}
+          className={`mem-tab${activeTab === 'doom' ? ' active' : ''}`}
+          onClick={() => setActiveTab('doom')}
+        >
+          🧱 {lang === 'en' ? 'Visual Tile & RGB332 Studio' : 'Estudio Visual (Mapas y VGA)'}
         </button>
-        <button type="button" role="tab" aria-selected={activeTab === 'music'} className={`mem-tab${activeTab === 'music' ? ' active' : ''}`} onClick={() => setActiveTab('music')}>
-          🎵 Partitura TONE_GEN
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'music'}
+          className={`mem-tab${activeTab === 'music' ? ' active' : ''}`}
+          onClick={() => setActiveTab('music')}
+        >
+          🎵 {lang === 'en' ? 'Piano Roll & Audio Synth' : 'Piano Roll y Sintetizador'}
         </button>
-        <button type="button" role="tab" aria-selected={activeTab === 'guide'} className={`mem-tab${activeTab === 'guide' ? ' active' : ''}`} onClick={() => setActiveTab('guide')}>
-          📘 Guía desde 0 &amp; RISC-16
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'guide'}
+          className={`mem-tab${activeTab === 'guide' ? ' active' : ''}`}
+          onClick={() => setActiveTab('guide')}
+        >
+          📘 {lang === 'en' ? 'Guide & RISC-16' : 'Guía desde 0 & RISC-16'}
         </button>
       </div>
 
       <div id="mem-live-info" className="mem-live-info mono">
-        Lectura actual: {rTxt} • Última escritura: {wTxt} • Capacidad: {size} × {b}b ({comp.type})
+        {lang === 'en' ? 'Active read' : 'Lectura actual'}: {rTxt} •{' '}
+        {lang === 'en' ? 'Last write' : 'Última escritura'}: {wTxt} •{' '}
+        {lang === 'en' ? 'Capacity' : 'Capacidad'}: {size} × {b}b ({comp.type})
       </div>
 
       {activeTab === 'hex' && (
@@ -352,7 +666,8 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                 ← Ant.
               </button>
               <span id="mem-page-info" className="mono mem-page-pill">
-                0x{start.toString(16).toUpperCase().padStart(addrDigits, '0')}–0x{end.toString(16).toUpperCase().padStart(addrDigits, '0')}
+                0x{start.toString(16).toUpperCase().padStart(addrDigits, '0')}–0x
+                {end.toString(16).toUpperCase().padStart(addrDigits, '0')}
               </span>
               <button
                 id="mem-page-next"
@@ -393,10 +708,8 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                 onKeyDown={e => {
                   if (e.key === 'Enter') {
                     e.preventDefault();
-                    const raw = jumpInput.trim();
-                    if (!raw) return;
-                    const addr = /^0x/i.test(raw) || /[a-f]/i.test(raw) ? parseInt(raw.replace(/^0x/i, ''), 16) : parseInt(raw, 10);
-                    if (Number.isNaN(addr)) {
+                    const addr = parseFlexNum(jumpInput);
+                    if (addr === null) {
                       actions.showToast('Dirección inválida (usa ej. 0x20 o 32)', 'warn');
                       return;
                     }
@@ -409,10 +722,8 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                 type="button"
                 className="btn"
                 onClick={() => {
-                  const raw = jumpInput.trim();
-                  if (!raw) return;
-                  const addr = /^0x/i.test(raw) || /[a-f]/i.test(raw) ? parseInt(raw.replace(/^0x/i, ''), 16) : parseInt(raw, 10);
-                  if (Number.isNaN(addr)) {
+                  const addr = parseFlexNum(jumpInput);
+                  if (addr === null) {
                     actions.showToast('Dirección inválida (usa ej. 0x20 o 32)', 'warn');
                     return;
                   }
@@ -438,7 +749,7 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                 }}
               />
               <button id="mem-search-btn" type="button" className="btn" onClick={runSearch}>
-                Buscar
+                {lang === 'en' ? 'Find' : 'Buscar'}
               </button>
             </div>
           </div>
@@ -452,21 +763,32 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                 value={patternSelect}
                 onChange={e => setPatternSelect(e.target.value)}
               >
-                <option value="zero">0x00 (Limpiar todo)</option>
-                <option value="ff">0xFF / Máx (Todo 1s)</option>
-                <option value="ramp">0, 1, 2… (Rampa lineal)</option>
+                <option value="zero">0x00 ({lang === 'en' ? 'Clear all' : 'Limpiar todo'})</option>
+                <option value="ff">0xFF / Máx ({lang === 'en' ? 'All 1s' : 'Todo 1s'})</option>
+                <option value="ramp">0, 1, 2… ({lang === 'en' ? 'Linear ramp' : 'Rampa lineal'})</option>
                 <option value="fib">Fibonacci modular</option>
                 <option value="checker">Alterno 0xA5 / 0x5A</option>
-                <option value="random">Aleatorio pseudo-PRNG</option>
-                <option value="invert">Invertir bits (~Mem)</option>
+                <option value="random">PRNG Random</option>
+                <option value="invert">{lang === 'en' ? 'Invert bits (~Mem)' : 'Invertir bits (~Mem)'}</option>
                 <option value="doom">Mapa Dungeon DOOM 16×16</option>
               </select>
-              <button id="mem-apply-pattern" type="button" className="btn btn-accent" onClick={() => applyPattern(patternSelect)}>
-                Aplicar Patrón
+              <button
+                id="mem-apply-pattern"
+                type="button"
+                className="btn btn-accent"
+                onClick={() => applyPattern(patternSelect)}
+              >
+                {lang === 'en' ? 'Apply' : 'Aplicar Patrón'}
               </button>
             </div>
             <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-              <button id="mem-import-hex-btn" type="button" className="btn" title="Importar archivo .hex, .txt o .csv" onClick={() => importRef.current?.click()}>
+              <button
+                id="mem-import-hex-btn"
+                type="button"
+                className="btn"
+                title="Import .hex, .txt or .csv"
+                onClick={() => importRef.current?.click()}
+              >
                 📂 Importar
               </button>
               <input
@@ -590,6 +912,60 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
             </div>
           </div>
 
+          <div className="mem-range-bar">
+            <span className="mem-range-lbl">{lang === 'en' ? 'Range Fill:' : 'Rango:'}</span>
+            <input
+              id="mem-fill-from"
+              type="text"
+              className="input-control mono"
+              style={{ width: 64 }}
+              value={fillFrom}
+              aria-label={lang === 'en' ? 'Range start address' : 'Dirección inicial'}
+              onChange={e => setFillFrom(e.target.value)}
+            />
+            <span style={{ color: 'var(--text-muted)' }}>→</span>
+            <input
+              id="mem-fill-to"
+              type="text"
+              className="input-control mono"
+              style={{ width: 64 }}
+              value={fillTo}
+              aria-label={lang === 'en' ? 'Range end address' : 'Dirección final'}
+              onChange={e => setFillTo(e.target.value)}
+            />
+            <span className="mem-range-lbl">=</span>
+            <input
+              id="mem-fill-val"
+              type="text"
+              className="input-control mono"
+              style={{ width: 70 }}
+              value={fillVal}
+              aria-label={lang === 'en' ? 'Fill value' : 'Valor a rellenar'}
+              onChange={e => setFillVal(e.target.value)}
+            />
+            <button id="mem-fill-range" type="button" className="btn" onClick={applyRangeFill}>
+              {lang === 'en' ? 'Fill Slice' : 'Llenar Rango'}
+            </button>
+            <button
+              id="mem-shift-left"
+              type="button"
+              className="btn"
+              title={lang === 'en' ? 'Rotate memory -1 cell' : 'Rotar memoria -1 celda'}
+              onClick={() => shiftMemory(-1)}
+            >
+              ⟲ -1
+            </button>
+            <button
+              id="mem-shift-right"
+              type="button"
+              className="btn"
+              title={lang === 'en' ? 'Rotate memory +1 cell' : 'Rotar memoria +1 celda'}
+              onClick={() => shiftMemory(1)}
+            >
+              ⟳ +1
+            </button>
+          </div>
+
           <div className="mem-batch-bar">
             <input
               id="mem-batch-input"
@@ -652,7 +1028,7 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
             </button>
           </div>
 
-          <div id="mem-hex-grid" style={{ maxHeight: 280, overflowY: 'auto' }}>
+          <div id="mem-hex-grid" style={{ maxHeight: 260, overflowY: 'auto' }}>
             <div className="mem-hex-table">
               {Array.from({ length: end - start + 1 }, (_, offset) => {
                 const addr = start + offset;
@@ -719,51 +1095,154 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
       {activeTab === 'doom' && (
         <div id="mem-panel-doom" className="mem-panel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           <div className="mem-toolbar-row">
-            <div className="doom-tile-palette">
-              {DOOM_TILE_META.map(tile => (
-                <button
-                  key={tile.id}
-                  type="button"
-                  className={`doom-brush-btn${doomBrush === tile.id ? ' active' : ''}`}
-                  onClick={() => setDoomBrush(tile.id)}
-                >
-                  <span className="doom-swatch" style={{ background: tile.color }} />
-                  {tile.id} {tile.name.split(' ')[0]}
-                </button>
-              ))}
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                id="mem-visual-dims"
+                className="select-control mono"
+                aria-label={lang === 'en' ? 'Grid dimensions' : 'Dimensiones del lienzo'}
+                value={visualDimKey}
+                onChange={e => setVisualDimKey(e.target.value as '8x8' | '16x16' | '16x12' | '32x24')}
+              >
+                <option value="8x8">8×8 Sprite (64)</option>
+                <option value="16x16">16×16 Tilemap / DOOM (256)</option>
+                <option value="16x12">16×12 Compact VGA (192)</option>
+                <option value="32x24">32×24 LowRes Frame (768)</option>
+              </select>
+              <button
+                id="mem-vmode-tilemap"
+                type="button"
+                className={`btn${visualMode === 'tilemap' ? ' btn-active' : ''}`}
+                onClick={() => setVisualMode('tilemap')}
+              >
+                🧱 {lang === 'en' ? 'Free Tilemap (0–255)' : 'Tilemap Libre (0–255)'}
+              </button>
+              <button
+                id="mem-vmode-rgb332"
+                type="button"
+                className={`btn${visualMode === 'rgb332' ? ' btn-active' : ''}`}
+                onClick={() => setVisualMode('rgb332')}
+              >
+                🎨 Pintor VGA RGB332
+              </button>
             </div>
             <div style={{ display: 'flex', gap: 5 }}>
               <button id="mem-doom-base" type="button" className="btn" onClick={() => applyPattern('doom')}>
-                Cargar Dungeon Base
+                {lang === 'en' ? 'Load Base Map' : 'Cargar Dungeon Base'}
               </button>
               <button
                 id="mem-doom-walls"
                 type="button"
                 className="btn"
                 onClick={() => {
+                  const paintV = visualMode === 'rgb332' ? rgbColorByte : Math.max(1, doomBrush);
                   actions.mutateCircuit(() => {
-                    for (let y = 0; y < 16; y++) {
-                      for (let x = 0; x < 16; x++) {
-                        const idx = y * 16 + x;
+                    for (let y = 0; y < visualRows; y++) {
+                      for (let x = 0; x < visualCols; x++) {
+                        const idx = y * visualCols + x;
                         if (idx >= size) break;
-                        if (x === 0 || y === 0 || x === 15 || y === 15) mem[idx] = toUintN(1n, b);
+                        if (x === 0 || y === 0 || x === visualCols - 1 || y === visualRows - 1) {
+                          mem[idx] = toUintN(BigInt(paintV), b);
+                        }
                       }
                     }
                   }, { saveHistory: true, evaluate: true });
-                  actions.showToast('Bordes cerrados con muro rojo');
+                  actions.showToast(lang === 'en' ? 'Outer border painted' : 'Bordes cerrados con el pincel activo');
                 }}
               >
-                Cerrar Bordes
+                {lang === 'en' ? 'Close Borders' : 'Cerrar Bordes'}
               </button>
             </div>
           </div>
 
-          <div id="mem-doom-grid" className="doom-map-grid">
-            {Array.from({ length: Math.min(256, size) }, (_, idx) => {
-              const tileVal = Number(toUintN(mem[idx] as PinSignal, b)) % 5;
-              const meta = DOOM_TILE_META[tileVal] || DOOM_TILE_META[0];
-              const x = idx & 15;
-              const y = idx >> 4;
+          {visualMode === 'tilemap' ? (
+            <div className="mem-toolbar-row">
+              <div className="doom-tile-palette">
+                {DOOM_TILE_META.map(tile => (
+                  <button
+                    key={tile.id}
+                    type="button"
+                    className={`doom-brush-btn${doomBrush === tile.id ? ' active' : ''}`}
+                    onClick={() => setDoomBrush(tile.id)}
+                  >
+                    <span className="doom-swatch" style={{ background: tile.color }} />
+                    {tile.id} {tile.name.split(' ')[0]}
+                  </button>
+                ))}
+              </div>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11 }}>
+                <span>{lang === 'en' ? 'Custom ID (0–255):' : 'Valor Libre (0–255):'}</span>
+                <input
+                  id="mem-tile-custom-val"
+                  type="number"
+                  min={0}
+                  max={255}
+                  className="input-control mono"
+                  style={{ width: 64 }}
+                  value={doomBrush}
+                  onChange={e => setDoomBrush(Math.max(0, Math.min(255, Number(e.target.value) || 0)))}
+                />
+              </label>
+            </div>
+          ) : (
+            <div className="mem-rgb-bar">
+              <span
+                id="mem-rgb-preview"
+                className="mem-rgb-swatch"
+                style={{ background: rgb332ToCss(rgbColorByte) }}
+                title={`0x${rgbColorByte.toString(16).toUpperCase().padStart(2, '0')}`}
+              />
+              <span className="mono" style={{ fontSize: 11, minWidth: 46 }}>
+                0x{rgbColorByte.toString(16).toUpperCase().padStart(2, '0')}
+              </span>
+              <label className="mono" style={{ fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                R:{rgbR}
+                <input type="range" min={0} max={7} value={rgbR} onChange={e => setRgbR(Number(e.target.value))} />
+              </label>
+              <label className="mono" style={{ fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                G:{rgbG}
+                <input type="range" min={0} max={7} value={rgbG} onChange={e => setRgbG(Number(e.target.value))} />
+              </label>
+              <label className="mono" style={{ fontSize: 10.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                B:{rgbB}
+                <input type="range" min={0} max={3} value={rgbB} onChange={e => setRgbB(Number(e.target.value))} />
+              </label>
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                {RGB332_QUICK_SWATCHES.map(sw => (
+                  <button
+                    key={sw}
+                    type="button"
+                    className={`mem-rgb-mini${rgbColorByte === sw ? ' active' : ''}`}
+                    style={{ background: rgb332ToCss(sw) }}
+                    aria-label={`RGB332 0x${sw.toString(16).toUpperCase()}`}
+                    onClick={() => {
+                      setRgbR((sw >> 5) & 7);
+                      setRgbG((sw >> 2) & 7);
+                      setRgbB(sw & 3);
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {visualCols * visualRows > size && (
+            <div style={{ fontSize: 11, color: 'var(--warn)' }}>
+              {lang === 'en'
+                ? `Notice: Grid truncated to memory capacity (${size} cells). Increase Address Bits in Inspector for full ${visualCols}×${visualRows}.`
+                : `Aviso: cuadrícula recortada a la capacidad de la memoria (${size} celdas). Aumenta Bits Dirección en el Inspector para ver ${visualCols}×${visualRows} completos.`}
+            </div>
+          )}
+
+          <div
+            id="mem-doom-grid"
+            className={`doom-map-grid${visualCols >= 24 ? ' dense' : ''}`}
+            style={{ gridTemplateColumns: `repeat(${visualCols}, minmax(0, 1fr))` }}
+          >
+            {Array.from({ length: visualCellsCount }, (_, idx) => {
+              const rawVal = Number(toUintN(mem[idx] as PinSignal, b)) & 0xff;
+              const x = idx % visualCols;
+              const y = Math.floor(idx / visualCols);
+              const bg = visualMode === 'rgb332' ? rgb332ToCss(rawVal) : tilePreviewColor(rawVal);
               const cls = ['doom-tile', readAddr === idx ? 'reading' : '', safeSel === idx ? 'selected' : '']
                 .filter(Boolean)
                 .join(' ');
@@ -772,22 +1251,27 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                   key={idx}
                   type="button"
                   className={cls}
-                  title={`(${x},${y}) 0x${idx.toString(16).toUpperCase().padStart(2, '0')} = ${meta.name}`}
-                  style={{ background: meta.color }}
+                  title={`(${x},${y}) 0x${idx.toString(16).toUpperCase().padStart(addrDigits, '0')} = 0x${rawVal
+                    .toString(16)
+                    .toUpperCase()
+                    .padStart(2, '0')} (${rawVal})`}
+                  style={{ background: bg }}
                   onPointerDown={e => {
                     e.preventDefault();
                     setDoomPainting(true);
-                    paintDoomCell(idx);
+                    paintVisualCell(idx);
                   }}
                   onPointerEnter={() => {
-                    const v = Number(toUintN(mem[idx] as PinSignal, b));
                     setDoomCoordText(
-                      `Pos (${idx & 15}, ${idx >> 4}) • 0x${idx.toString(16).toUpperCase().padStart(2, '0')} = ${v}`
+                      `Pos (${x}, ${y}) • 0x${idx.toString(16).toUpperCase().padStart(addrDigits, '0')} = ${rawVal} (0x${rawVal
+                        .toString(16)
+                        .toUpperCase()
+                        .padStart(2, '0')})`
                     );
-                    if (doomPainting) paintDoomCell(idx);
+                    if (doomPainting) paintVisualCell(idx);
                   }}
                 >
-                  {tileVal || ''}
+                  {visualMode === 'tilemap' && visualCols <= 16 ? rawVal || '' : ''}
                 </button>
               );
             })}
@@ -800,51 +1284,129 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
 
       {activeTab === 'music' && (
         <div id="mem-panel-music" className="mem-panel" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div className="mem-toolbar-row">
-            <span style={{ fontSize: '11.5px', color: 'var(--text-secondary)' }}>
-              Haz clic en una nota para grabarla en la celda seleccionada y avanzar automáticamente (formato 16 bits{' '}
-              <span className="mono">TONE_GEN</span>):
-            </span>
-            <select
-              id="mem-music-wave"
-              className="select-control mono"
-              aria-label="Tipo de onda"
-              value={musicWave}
-              onChange={e => setMusicWave(Number(e.target.value) || 0)}
-            >
-              <option value={0}>Onda 0: Cuadrada (SQR)</option>
-              <option value={1}>Onda 1: Sierra (SAW)</option>
-              <option value={2}>Onda 2: Triangular (TRI)</option>
-              <option value={3}>Onda 3: Senoidal (SIN)</option>
-            </select>
-          </div>
-          <div id="mem-music-notes" className="music-note-palette">
-            {MUSIC_NOTES.map(n => (
-              <button
-                key={n.label}
-                type="button"
-                className="btn music-note-btn"
-                onClick={() => {
-                  const word = encodeMusicWord(n.hz, musicWave, n.hz > 0 ? 1 : 0);
-                  actions.mutateCircuit(() => {
-                    mem[safeSel] = toUintN(BigInt(word), b);
-                  }, { saveHistory: true, evaluate: true });
-                  setSelectedAddr((safeSel + 1) % size);
-                }}
+          <div className="mem-toolbar-row mem-music-controls">
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                id="mem-music-wave"
+                className="select-control mono"
+                aria-label="Tipo de onda"
+                value={musicWave}
+                onChange={e => setMusicWave(Number(e.target.value) || 0)}
               >
-                {n.label}
+                <option value={0}>Onda 0: Cuadrada (SQR)</option>
+                <option value={1}>Onda 1: Sierra (SAW)</option>
+                <option value={2}>Onda 2: Triangular (TRI)</option>
+                <option value={3}>Onda 3: Senoidal (SIN)</option>
+              </select>
+
+              <select
+                id="mem-music-oct"
+                className="select-control mono"
+                aria-label={lang === 'en' ? 'Octave' : 'Octava'}
+                value={musicOctave}
+                onChange={e => setMusicOctave(Number(e.target.value) || 4)}
+              >
+                {[2, 3, 4, 5, 6].map(oct => (
+                  <option key={oct} value={oct}>
+                    {lang === 'en' ? `Octave ${oct}` : `Octava ${oct}`} (C{oct}–B{oct})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                id="mem-music-encoding"
+                className="select-control mono"
+                aria-label={lang === 'en' ? 'Audio format' : 'Formato de palabra'}
+                value={musicEncoding}
+                onChange={e => setMusicEncoding(e.target.value as MusicEncoding)}
+              >
+                <option value="tone16">TONE_GEN 16-bit</option>
+                <option value="raw">Raw Hz (BUZZER)</option>
+              </select>
+
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+                <input
+                  id="mem-music-gate"
+                  type="checkbox"
+                  checked={musicGate}
+                  onChange={e => setMusicGate(e.target.checked)}
+                />
+                Gate
+              </label>
+            </div>
+
+            <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                id="mem-music-hz"
+                type="number"
+                min={20}
+                max={2000}
+                className="input-control mono"
+                style={{ width: 68 }}
+                value={musicCustomHz}
+                aria-label="Frecuencia Hz manual"
+                onChange={e => setMusicCustomHz(e.target.value)}
+              />
+              <button
+                id="mem-music-set-hz"
+                type="button"
+                className="btn"
+                onClick={() => recordMusicHz(Math.max(20, Math.min(2000, Number(musicCustomHz) || 440)))}
+              >
+                {lang === 'en' ? 'Set Hz' : 'Grabar Hz'}
               </button>
-            ))}
+              <button
+                id="mem-music-audition"
+                type="button"
+                className="btn btn-accent"
+                onClick={() => auditionPhrase(musicBase)}
+              >
+                ▶ {lang === 'en' ? 'Listen' : 'Escuchar'}
+              </button>
+            </div>
           </div>
+
+          <div id="mem-music-notes" className="music-note-palette mem-piano-keys">
+            <button
+              type="button"
+              className="btn music-note-btn"
+              onClick={() => recordMusicHz(0)}
+            >
+              {lang === 'en' ? 'Rest (0)' : 'Silencio'}
+            </button>
+            {CHROMATIC_SEMITONES.map(s => {
+              const midi = (musicOctave + 1) * 12 + s.semi;
+              const hz = Math.round(440 * Math.pow(2, (midi - 69) / 12));
+              const isSharp = s.nameEn.includes('#');
+              return (
+                <button
+                  key={`${musicOctave}_${s.semi}`}
+                  type="button"
+                  className={`btn music-note-btn${isSharp ? ' sharp' : ''}`}
+                  title={`${s.nameEn}${musicOctave} (${hz} Hz)`}
+                  onClick={() => recordMusicHz(hz)}
+                >
+                  {lang === 'en' ? s.nameEn : s.nameEs}
+                  {musicOctave} ({hz})
+                </button>
+              );
+            })}
+          </div>
+
           <div id="mem-music-list" className="music-step-list">
             {Array.from({ length: Math.min(16, size - musicBase) }, (_, k) => {
               const i = musicBase + k;
               const raw = Number(toUintN(mem[i] as PinSignal, b));
-              const { freq, wave, gate } = decodeMusicWord(raw);
+              const { freq, wave, gate } =
+                musicEncoding === 'raw'
+                  ? { freq: raw & 0xfff, wave: musicWave, gate: raw > 0 ? 1 : 0 }
+                  : decodeMusicWord(raw);
               const noteMatch = MUSIC_NOTES.find(n => Math.abs(n.hz - freq) <= 2);
               const noteTxt =
                 gate === 0 || freq === 0
-                  ? '— Silencio —'
+                  ? lang === 'en'
+                    ? '— Rest —'
+                    : '— Silencio —'
                   : `${noteMatch ? noteMatch.label : `${freq} Hz`} · ${WAVE_NAMES[wave]}`;
               return (
                 <button
@@ -885,7 +1447,7 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                 <span>
                   Con ancho de 8 bits, cada número representa una letra ASCII (ej. <span className="mono">0x41='A'</span>) o
                   un color <span className="mono">RGB332</span> para <span className="mono">VGA_SCREEN</span> (3 bits Rojo, 3
-                  Verde, 2 Azul).
+                  Verde, 2 Azul). Usa la pestaña Pintor VGA para crear sprites sin calcular bytes.
                 </span>
               </div>
               <div className="mem-guide-card">
@@ -897,10 +1459,19 @@ export const MemModal: React.FC<MemModalProps> = ({ state, actions }) => {
                 </span>
               </div>
               <div className="mem-guide-card">
-                <strong>4. Inspección en Vivo de la Celda Seleccionada</strong>
-                <span>
-                  Selecciona cualquier casillero en Hex, DOOM o Partitura y revisa aquí su decodificación en tiempo real en
-                  todos los formatos.
+                <strong>4. Mini-Programas RISC-16 (1 clic)</strong>
+                <span style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 4 }}>
+                  {RISC_PRESETS.map(p => (
+                    <button
+                      key={p.id}
+                      id={`mem-risc-preset-${p.id}`}
+                      type="button"
+                      className="btn"
+                      onClick={() => loadRiscPreset(p)}
+                    >
+                      ⚡ {lang === 'en' ? p.en : p.es}
+                    </button>
+                  ))}
                 </span>
               </div>
             </div>

@@ -1,6 +1,6 @@
 {
   "name": "Remix LogicStudio Pro",
-  "description": "Advanced circuit design simulator featuring 64-bit architecture, expansive components, and optimized trackpad support for complex system creation.",
+  "description": "LogicStudio Pro 1.0: Real-time 1–64 bit digital logic simulator with Web Worker engine, local multi-project workspace, editable Custom ICs, LogicScript v2, VGA/DOOM 3D hardware, and bilingual ES/EN UI.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createComponent, sanitizeCircuitGraph } from './catalog';
+import { COMPONENT_CATALOG, createComponent, sanitizeCircuitGraph } from './catalog';
+import { getComponentDoc } from './componentDocs';
 import { compileLogicScript, formatLogicScriptDiagnosticsForAI, generateLogicScriptAIPrompt } from './logicscript';
 import { evaluateCircuitDeterministic, solveNetwork } from './simulator';
 import { deserializeCircuitData, exportLsProData, parseCircuitImport, serializeCircuitData, toUintN } from './types';
@@ -8,7 +9,7 @@ import { PRESET_LIST, buildPresetCircuit } from '../presets/circuits';
 import { FUNNY_SCENES_32, renderFunnyScene32Buffer } from '../presets/funnyAnimation32';
 import { synthesizeBooleanCircuit, computeTruthTable } from './booleanSynth';
 import { CHALLENGES, validateChallenge } from './challenges';
-import { LEARNING_LESSONS } from './lessons';
+import { LEARNING_LESSONS, getLocalizedLesson } from './lessons';
 import { decodeMusicWord, disassembleRisc16, encodeMusicWord } from '../ui/studioHelpers';
 import { exportCircuitToLogisimCirc } from './logisimExport';
 
@@ -205,8 +206,8 @@ test('LogicScript compiles 64-bit circuits with CONST_N, ALU_N, and TUNNEL', () 
   assert.equal(disp.pinValues.d, 0x1122334455667798n);
 });
 
-test('All 19 curated presets build cleanly and evaluate without throwing', () => {
-  assert.equal(PRESET_LIST.length, 19);
+test('All 21 curated presets build cleanly and evaluate without throwing', () => {
+  assert.equal(PRESET_LIST.length, 21);
   assert.equal(PRESET_LIST.some(p => p.id === 'adder_2bit' || p.id === 'comp_2bit'), false);
   for (const p of PRESET_LIST) {
     const { components, wires } = buildPresetCircuit(p.id);
@@ -1012,14 +1013,26 @@ test('Beta 0.4: Native .lspro file format roundtrip preserves BigInt, groups, an
   const lsproText = exportLsProData({ components: [c1, c2], wires: [wire], customICs: [] });
   const parsed = parseCircuitImport(lsproText);
   assert.equal(parsed.format, 'lspro');
-  assert.equal(parsed.version, '0.4');
+  assert.equal(parsed.version, '1.0');
   assert.equal(parsed.components[0].internalState.value, 0xDEAD_BEEF_CAFE_BABEn);
   assert.equal(parsed.components[0].groupId, 'grp_1');
   assert.equal(parsed.components[0].groupName, 'Bloque ALU');
   assert.equal(parsed.wires[0].curveOffset, 45);
   assert.equal(parsed.wires[0].customColor, '#f59e0b');
 
-  // Legacy JSON import compatibility
+  // Backward compatibility: v0.4 .lspro and v0.3 .json imports
+  const v04Lspro = serializeCircuitData({
+    format: 'logicstudio-pro',
+    version: '0.4',
+    app: 'LogicStudio Pro Beta 0.4',
+    components: [c1],
+    wires: []
+  });
+  const parsed04 = parseCircuitImport(v04Lspro);
+  assert.equal(parsed04.format, 'lspro');
+  assert.equal(parsed04.version, '0.4');
+  assert.equal(parsed04.components[0].internalState.value, 0xDEAD_BEEF_CAFE_BABEn);
+
   const legacyText = serializeCircuitData({ app: 'LogicStudio Pro Beta 0.3', components: [c1], wires: [] });
   const legacyParsed = parseCircuitImport(legacyText);
   assert.equal(legacyParsed.format, 'json');
@@ -1055,15 +1068,15 @@ test('Beta 0.4: LogicScript arbitrary bits=6, endfor, SPLITTER 1-bit expansion, 
   assert.equal(bad.errors.length, 1);
   assert.equal(bad.errors[0].line, 2);
 
-  // AI prompt contains Beta 0.4 rules
+  // AI prompt contains 1.0 rules
   const prompt = generateLogicScriptAIPrompt();
-  assert.ok(prompt.includes('Beta 0.4'));
+  assert.ok(prompt.includes('1.0'));
   assert.ok(prompt.includes('endfor'));
   assert.ok(prompt.includes('ANIM32_GPU'));
 });
 
-test('Beta 0.4: Learning lessons (1..10) starters and completion checks work', () => {
-  assert.equal(LEARNING_LESSONS.length, 10);
+test('Beta 0.4+: Learning lessons (1..16) starters, EN localization, and completion checks work', () => {
+  assert.equal(LEARNING_LESSONS.length, 16);
   for (const lesson of LEARNING_LESSONS) {
     const starter = lesson.buildStarter();
     assert.ok(starter.components.length >= 2, `Lesson ${lesson.id} should have starter components`);
@@ -1198,6 +1211,340 @@ test('Bug hunt regressions: ANIM32_GPU manual mode, LogicScript prompt pins, san
   assert.equal(chRes.ok, true);
 });
 
+test('Pre-1.0: Inverse chips (BCD2BIN_N, THERM_ENC_N, HAMMING74_ENC/DEC, PISO_N/SIPO_N) and LED_BAR_8 32b', () => {
+  // BCD2BIN_N: d3=1, d2=2, d1=3, d0=4 -> 1234
+  const d3 = createComponent('CONST_N', 0, 0, { bits: 4, initialValue: 1n });
+  const d2 = createComponent('CONST_N', 0, 30, { bits: 4, initialValue: 2n });
+  const d1 = createComponent('CONST_N', 0, 60, { bits: 4, initialValue: 3n });
+  const d0 = createComponent('CONST_N', 0, 90, { bits: 4, initialValue: 4n });
+  const bcd2bin = createComponent('BCD2BIN_N', 120, 40, { bits: 16 });
+  solveNetwork(
+    [d3, d2, d1, d0, bcd2bin],
+    [
+      { id: 'b3', fromCompId: d3.id, fromPinId: 'out', toCompId: bcd2bin.id, toPinId: 'd3', signal: 0 },
+      { id: 'b2', fromCompId: d2.id, fromPinId: 'out', toCompId: bcd2bin.id, toPinId: 'd2', signal: 0 },
+      { id: 'b1', fromCompId: d1.id, fromPinId: 'out', toCompId: bcd2bin.id, toPinId: 'd1', signal: 0 },
+      { id: 'b0', fromCompId: d0.id, fromPinId: 'out', toCompId: bcd2bin.id, toPinId: 'd0', signal: 0 }
+    ],
+    false
+  );
+  assert.equal(bcd2bin.pinValues.b, 1234n);
+  assert.equal(bcd2bin.pinValues.err, 0);
 
+  // THERM_ENC_N: input 3 -> 0b111 (7) on 8-bit bar
+  const thIn = createComponent('CONST_N', 0, 0, { bits: 4, initialValue: 3n });
+  const therm = createComponent('THERM_ENC_N', 120, 0, { bits: 8 });
+  solveNetwork([thIn, therm], [{ id: 'wt', fromCompId: thIn.id, fromPinId: 'out', toCompId: therm.id, toPinId: 'in0', signal: 0 }], false);
+  assert.equal(therm.pinValues.out, 7n);
 
+  // HAMMING74_ENC -> flip bit -> HAMMING74_DEC fixes single-bit error
+  const msg4 = createComponent('CONST_N', 0, 0, { bits: 4, initialValue: 0b1011n });
+  const henc = createComponent('HAMMING74_ENC', 120, 0);
+  solveNetwork([msg4, henc], [{ id: 'wh1', fromCompId: msg4.id, fromPinId: 'out', toCompId: henc.id, toPinId: 'd', signal: 0 }], false);
+  const encCode = Number(henc.pinValues.c);
+  const corrupted = encCode ^ 0b0010000; // flip bit 4
+  const rxCode = createComponent('CONST_N', 0, 80, { bits: 7, initialValue: BigInt(corrupted) });
+  const hdec = createComponent('HAMMING74_DEC', 140, 80);
+  solveNetwork([rxCode, hdec], [{ id: 'wh2', fromCompId: rxCode.id, fromPinId: 'out', toCompId: hdec.id, toPinId: 'c', signal: 0 }], false);
+  assert.equal(hdec.pinValues.d, 0b1011n);
+  assert.equal(hdec.pinValues.err, 1);
 
+  // PISO_N -> SIPO_N serial transfer over 4 bits
+  const pdata = createComponent('CONST_N', 0, 0, { bits: 4, initialValue: 0b1101n });
+  const load = createComponent('SWITCH', 0, 40, { initialValue: 1 });
+  const clk = createComponent('SWITCH', 0, 80, { initialValue: 0 });
+  const hi = createComponent('HIGH', 0, 120);
+  const piso = createComponent('PISO_N', 140, 20, { bits: 4 });
+  const sipo = createComponent('SIPO_N', 280, 20, { bits: 4 });
+  const psWires = [
+    { id: 'ps1', fromCompId: pdata.id, fromPinId: 'out', toCompId: piso.id, toPinId: 'd', signal: 0 },
+    { id: 'ps2', fromCompId: load.id, fromPinId: 'out', toCompId: piso.id, toPinId: 'ld', signal: 0 },
+    { id: 'ps2e', fromCompId: hi.id, fromPinId: 'out', toCompId: piso.id, toPinId: 'en', signal: 0 },
+    { id: 'ps3', fromCompId: clk.id, fromPinId: 'out', toCompId: piso.id, toPinId: 'clk', signal: 0 },
+    { id: 'ps4', fromCompId: piso.id, fromPinId: 'sout', toCompId: sipo.id, toPinId: 'sin', signal: 0 },
+    { id: 'ps5', fromCompId: hi.id, fromPinId: 'out', toCompId: sipo.id, toPinId: 'en', signal: 0 },
+    { id: 'ps6', fromCompId: clk.id, fromPinId: 'out', toCompId: sipo.id, toPinId: 'clk', signal: 0 }
+  ];
+  const comps = [pdata, load, clk, hi, piso, sipo];
+  // Edge 0: load parallel word (sout becomes MSB=1 after edge)
+  clk.internalState.value = 0;
+  evaluateCircuitDeterministic(comps, psWires, 0);
+  clk.internalState.value = 1;
+  evaluateCircuitDeterministic(comps, psWires, 0);
+  load.internalState.value = 0;
+  // Reset SIPO count isn't strictly required since shifting 4 bits pushes out the dummy initial bit
+  for (let i = 0; i < 4; i++) {
+    clk.internalState.value = 0;
+    evaluateCircuitDeterministic(comps, psWires, 0);
+    clk.internalState.value = 1;
+    evaluateCircuitDeterministic(comps, psWires, 0);
+  }
+  assert.equal(sipo.pinValues.q, 0b1101n);
+  assert.equal(sipo.pinValues.valid, 1);
+
+  // LED_BAR_8 32-bit
+  const bar32 = createComponent('LED_BAR_8', 0, 200, { bits: 32 });
+  assert.equal(bar32.bits, 32);
+});
+
+test('Pre-1.0: Open RAYCAST_CORE supports explorer/architectural modes and outputs pos/ang/dist telemetry', () => {
+  const rc = createComponent('RAYCAST_CORE', 120, 0, {
+    rayConfig: {
+      mode: 'explorer',
+      fovDeg: 75,
+      moveSpeed: 0.2,
+      turnSpeed: 0.1,
+      palette: 'blueprint',
+      showHud: false,
+      showEntities: false,
+      texturedWalls: true
+    }
+  });
+  const clk = createComponent('CLOCK', 0, 0);
+  const wires = [{ id: 'rw1', fromCompId: clk.id, fromPinId: 'out', toCompId: rc.id, toPinId: 'clk', signal: 0 }];
+  clk.internalState.clockOut = 0;
+  evaluateCircuitDeterministic([clk, rc], wires, 0);
+  clk.internalState.clockOut = 1;
+  evaluateCircuitDeterministic([clk, rc], wires, 0);
+  assert.equal(typeof rc.pinValues.pos_x, 'bigint');
+  assert.equal(typeof rc.pinValues.pos_y, 'bigint');
+  assert.equal(typeof rc.pinValues.ang, 'bigint');
+  assert.equal(typeof rc.pinValues.dist, 'bigint');
+});
+
+test('Pre-1.0: 100% component docs coverage (ES + EN) and localized 16-lesson Academy', () => {
+  const allTypes = [...COMPONENT_CATALOG.map(c => c.type), 'CUSTOM_IC'];
+  for (const type of allTypes) {
+    const docEs = getComponentDoc(type, 'es');
+    const docEn = getComponentDoc(type, 'en');
+    assert.ok(docEs.summary.length > 8, `Missing ES summary for ${type}`);
+    assert.ok(docEs.howToUse.length > 8, `Missing ES howToUse for ${type}`);
+    assert.ok(docEn.summary.length > 8, `Missing EN summary for ${type}`);
+    assert.ok(docEn.howToUse.length > 8, `Missing EN howToUse for ${type}`);
+  }
+  for (const lesson of LEARNING_LESSONS) {
+    const enL = getLocalizedLesson(lesson, 'en');
+    assert.ok(enL.title.length > 2);
+    assert.ok(enL.theory.length >= 2);
+  }
+});
+
+test('v1.0: BITS_TO_BUS & BUS_TO_BITS dynamic N-pin (2..64) packing/unpacking + LSB/MSB order', () => {
+  // N = 5 arbitrary pins (1b each -> 5-bit bus -> 5 output pins)
+  const packer5 = createComponent('BITS_TO_BUS', 120, 0, { bits: 5, msbFirst: false });
+  assert.equal(packer5.pins.filter(p => p.dir === 'in').length, 5);
+  assert.equal(packer5.pins.find(p => p.id === 'bus')?.width, 5);
+
+  const switches = [1, 0, 1, 1, 0].map((val, i) =>
+    createComponent('SWITCH', 0, i * 30, { initialValue: val, label: `S${i}` })
+  );
+  const unpacker5 = createComponent('BUS_TO_BITS', 280, 0, { bits: 5, msbFirst: false });
+  const wires5 = [
+    ...switches.map((sw, i) => ({
+      id: `wp_${i}`,
+      fromCompId: sw.id,
+      fromPinId: 'out',
+      toCompId: packer5.id,
+      toPinId: `in${i}`,
+      signal: 0
+    })),
+    { id: 'wbus', fromCompId: packer5.id, fromPinId: 'bus', toCompId: unpacker5.id, toPinId: 'bus', signal: 0 }
+  ];
+  solveNetwork([...switches, packer5, unpacker5], wires5, false);
+  // LSB-first: bits [in0=1, in1=0, in2=1, in3=1, in4=0] -> 0b01101 = 13
+  assert.equal(packer5.pinValues.bus, 13n);
+  assert.equal(unpacker5.pinValues.out0, 1);
+  assert.equal(unpacker5.pinValues.out1, 0);
+  assert.equal(unpacker5.pinValues.out2, 1);
+  assert.equal(unpacker5.pinValues.out3, 1);
+  assert.equal(unpacker5.pinValues.out4, 0);
+
+  // MSB-first: in0 becomes bit 4 -> 0b10110 = 22
+  packer5.msbFirst = true;
+  unpacker5.msbFirst = true;
+  solveNetwork([...switches, packer5, unpacker5], wires5, false);
+  assert.equal(packer5.pinValues.bus, 22n);
+  assert.equal(unpacker5.pinValues.out0, 1);
+  assert.equal(unpacker5.pinValues.out4, 0);
+
+  // N = 64 boundary
+  const packer64 = createComponent('BITS_TO_BUS', 0, 200, { bits: 64 });
+  assert.equal(packer64.pins.filter(p => p.dir === 'in').length, 64);
+  const hi = createComponent('HIGH', -100, 200);
+  solveNetwork([hi, packer64], [
+    { id: 'w63', fromCompId: hi.id, fromPinId: 'out', toCompId: packer64.id, toPinId: 'in63', signal: 0 }
+  ], false);
+  assert.equal(packer64.pinValues.bus, 1n << 63n);
+});
+
+test('v1.0: 21 additional catalog components & Presets 20-21 work accurately', () => {
+  const hi = createComponent('HIGH', 0, 0);
+  const clk = createComponent('SWITCH', 0, 40, { initialValue: 0 });
+  const tick = (comps: typeof clk[], wires: Parameters<typeof evaluateCircuitDeterministic>[1]) => {
+    clk.internalState.value = 0;
+    evaluateCircuitDeterministic(comps, wires, 0);
+    clk.internalState.value = 1;
+    evaluateCircuitDeterministic(comps, wires, 0);
+  };
+
+  // BARREL_ROT_N
+  const brIn = createComponent('CONST_N', 0, 0, { bits: 8, initialValue: 0b1001_0010n });
+  const brSh = createComponent('CONST_N', 0, 30, { bits: 6, initialValue: 1n });
+  const br = createComponent('BARREL_ROT_N', 120, 0, { bits: 8 });
+  solveNetwork([brIn, brSh, br], [
+    { id: 'br1', fromCompId: brIn.id, fromPinId: 'out', toCompId: br.id, toPinId: 'a', signal: 0 },
+    { id: 'br2', fromCompId: brSh.id, fromPinId: 'out', toCompId: br.id, toPinId: 'sh', signal: 0 }
+  ], false);
+  assert.equal(br.pinValues.y, 0b0010_0101n); // ROL by 1
+
+  // NIBBLE_SWAP_N
+  const nsIn = createComponent('CONST_N', 0, 0, { bits: 16, initialValue: 0x1234n });
+  const ns = createComponent('NIBBLE_SWAP_N', 120, 0, { bits: 16 });
+  solveNetwork([nsIn, ns], [{ id: 'ns1', fromCompId: nsIn.id, fromPinId: 'out', toCompId: ns.id, toPinId: 'in0', signal: 0 }], false);
+  assert.equal(ns.pinValues.swap_b, 0x3412n);
+  assert.equal(ns.pinValues.swap_n, 0x2143n);
+
+  // TRI_BUS_XCVR & SCHMITT_TRIG
+  const txA = createComponent('CONST_N', 0, 0, { bits: 8, initialValue: 0xABn });
+  const tx = createComponent('TRI_BUS_XCVR', 120, 0, { bits: 8 });
+  const sch = createComponent('SCHMITT_TRIG', 120, 100, { bits: 8 });
+  solveNetwork([txA, hi, tx, sch], [
+    { id: 'tx1', fromCompId: txA.id, fromPinId: 'out', toCompId: tx.id, toPinId: 'a', signal: 0 },
+    { id: 'tx2', fromCompId: hi.id, fromPinId: 'out', toCompId: tx.id, toPinId: 'dir', signal: 0 },
+    { id: 'tx3', fromCompId: hi.id, fromPinId: 'out', toCompId: tx.id, toPinId: 'oe', signal: 0 },
+    { id: 'sc1', fromCompId: txA.id, fromPinId: 'out', toCompId: sch.id, toPinId: 'in0', signal: 0 }
+  ], false);
+  assert.equal(tx.pinValues.b_out, 0xABn);
+  assert.equal(tx.pinValues.active, 1);
+  assert.equal(sch.pinValues.out, 0xABn);
+
+  // CLAMP_N & ADDER_BCD & FIXED_MUL_Q8 & ONE_HOT_DET_N
+  const clX = createComponent('CONST_N', 0, 0, { bits: 8, initialValue: 200n });
+  const clLo = createComponent('CONST_N', 0, 30, { bits: 8, initialValue: 10n });
+  const clHi = createComponent('CONST_N', 0, 60, { bits: 8, initialValue: 150n });
+  const cl = createComponent('CLAMP_N', 120, 30, { bits: 8 });
+  const bcdA = createComponent('CONST_N', 0, 100, { bits: 4, initialValue: 7n });
+  const bcdB = createComponent('CONST_N', 0, 130, { bits: 4, initialValue: 5n });
+  const bcdAdd = createComponent('ADDER_BCD', 120, 115);
+  const qA = createComponent('CONST_N', 0, 180, { bits: 16, initialValue: BigInt(1.5 * 256) });
+  const qB = createComponent('CONST_N', 0, 210, { bits: 16, initialValue: BigInt(2 * 256) });
+  const qMul = createComponent('FIXED_MUL_Q8', 120, 195);
+  const ohIn = createComponent('CONST_N', 0, 260, { bits: 8, initialValue: 16n });
+  const oh = createComponent('ONE_HOT_DET_N', 120, 260, { bits: 8 });
+  solveNetwork([clX, clLo, clHi, cl, bcdA, bcdB, bcdAdd, qA, qB, qMul, ohIn, oh], [
+    { id: 'c1', fromCompId: clX.id, fromPinId: 'out', toCompId: cl.id, toPinId: 'x', signal: 0 },
+    { id: 'c2', fromCompId: clLo.id, fromPinId: 'out', toCompId: cl.id, toPinId: 'lo', signal: 0 },
+    { id: 'c3', fromCompId: clHi.id, fromPinId: 'out', toCompId: cl.id, toPinId: 'hi', signal: 0 },
+    { id: 'b1', fromCompId: bcdA.id, fromPinId: 'out', toCompId: bcdAdd.id, toPinId: 'a', signal: 0 },
+    { id: 'b2', fromCompId: bcdB.id, fromPinId: 'out', toCompId: bcdAdd.id, toPinId: 'b', signal: 0 },
+    { id: 'q1', fromCompId: qA.id, fromPinId: 'out', toCompId: qMul.id, toPinId: 'a', signal: 0 },
+    { id: 'q2', fromCompId: qB.id, fromPinId: 'out', toCompId: qMul.id, toPinId: 'b', signal: 0 },
+    { id: 'o1', fromCompId: ohIn.id, fromPinId: 'out', toCompId: oh.id, toPinId: 'd', signal: 0 }
+  ], false);
+  assert.equal(cl.pinValues.y, 150n);
+  assert.equal(cl.pinValues.clamped, 1);
+  assert.equal(bcdAdd.pinValues.s, 2n); // 7 + 5 = 12 -> BCD 2, cout=1
+  assert.equal(bcdAdd.pinValues.cout, 1);
+  assert.equal(qMul.pinValues.y, BigInt(3 * 256)); // 1.5 * 2.0 = 3.0
+  assert.equal(oh.pinValues.onehot, 1);
+  assert.equal(oh.pinValues.idx, 4n);
+
+  // MANCHESTER_ENC <-> MANCHESTER_DEC & ASCII_HEX_ENC <-> ASCII_HEX_DEC
+  const mDat = createComponent('SWITCH', 0, 0, { initialValue: 1 });
+  const mEnc = createComponent('MANCHESTER_ENC', 100, 0);
+  const mDec = createComponent('MANCHESTER_DEC', 220, 0);
+  const hVal = createComponent('CONST_N', 0, 60, { bits: 4, initialValue: 10n });
+  const hEnc = createComponent('ASCII_HEX_ENC', 100, 60);
+  const hDec = createComponent('ASCII_HEX_DEC', 220, 60);
+  const seg14 = createComponent('SEG14_DISPLAY', 340, 60);
+  solveNetwork([mDat, hi, mEnc, mDec, hVal, hEnc, hDec, seg14], [
+    { id: 'mn1', fromCompId: mDat.id, fromPinId: 'out', toCompId: mEnc.id, toPinId: 'data', signal: 0 },
+    { id: 'mn2', fromCompId: hi.id, fromPinId: 'out', toCompId: mEnc.id, toPinId: 'clk', signal: 0 },
+    { id: 'mn3', fromCompId: mEnc.id, fromPinId: 'man', toCompId: mDec.id, toPinId: 'man', signal: 0 },
+    { id: 'mn4', fromCompId: mEnc.id, fromPinId: 'clk2', toCompId: mDec.id, toPinId: 'clk', signal: 0 },
+    { id: 'ax1', fromCompId: hVal.id, fromPinId: 'out', toCompId: hEnc.id, toPinId: 'val', signal: 0 },
+    { id: 'ax2', fromCompId: hEnc.id, fromPinId: 'ascii', toCompId: hDec.id, toPinId: 'ascii', signal: 0 },
+    { id: 'ax3', fromCompId: hEnc.id, fromPinId: 'ascii', toCompId: seg14.id, toPinId: 'char', signal: 0 }
+  ], false);
+  assert.equal(mDec.pinValues.data, 1);
+  assert.equal(mDec.pinValues.valid, 1);
+  assert.equal(hEnc.pinValues.ascii, 65n); // 'A'
+  assert.equal(hDec.pinValues.val, 10n);
+  assert.equal(hDec.pinValues.valid, 1);
+
+  // DIP_MATRIX_4X4 keypad state -> ROW/COL/VAL/ANY
+  const kpad = createComponent('DIP_MATRIX_4X4', 0, 0);
+  kpad.internalState.keypadVal = 0xB; // row 2, col 3
+  kpad.internalState.keypadDown = 1;
+  solveNetwork([kpad], [], false);
+  assert.equal(kpad.pinValues.val, 11n);
+  assert.equal(kpad.pinValues.any, 1);
+
+  // Sequential peripherals: SHIFT_BIDIR_N, PULSE_BURST, ONE_SHOT_MONO, FREQ_METER_N, NEOPIXEL_STRIP, STEPPER_DRV, OSCOPE_XY
+  const shOp = createComponent('CONST_N', 0, 0, { bits: 2, initialValue: 3n }); // load
+  const shD = createComponent('CONST_N', 0, 30, { bits: 8, initialValue: 0x05n });
+  const shBi = createComponent('SHIFT_BIDIR_N', 120, 0, { bits: 8 });
+  const trg = createComponent('SWITCH', 0, 90, { initialValue: 1 });
+  const burst = createComponent('PULSE_BURST', 120, 90, { modBase: 3 });
+  const mono = createComponent('ONE_SHOT_MONO', 260, 90, { bits: 8, modBase: 2 });
+  const freqWin = createComponent('CONST_N', 0, 150, { bits: 8, initialValue: 2n });
+  const fMeter = createComponent('FREQ_METER_N', 120, 150, { bits: 16 });
+  const neoIdx = createComponent('CONST_N', 0, 210, { bits: 3, initialValue: 2n });
+  const neoRgb = createComponent('CONST_N', 0, 240, { bits: 24, initialValue: 0xFF8800n });
+  const neo = createComponent('NEOPIXEL_STRIP', 120, 210);
+  const stA = createComponent('SWITCH', 0, 300, { initialValue: 1 });
+  const stB = createComponent('SWITCH', 0, 330, { initialValue: 1 });
+  const stepper = createComponent('STEPPER_DRV', 120, 300);
+  const xyX = createComponent('CONST_N', 0, 380, { bits: 6, initialValue: 32n });
+  const xyY = createComponent('CONST_N', 0, 410, { bits: 6, initialValue: 48n });
+  const oscope = createComponent('OSCOPE_XY', 120, 390);
+  const seqComps = [
+    hi, clk, shOp, shD, shBi, trg, burst, mono, freqWin, fMeter, neoIdx, neoRgb, neo, stA, stB, stepper, xyX, xyY, oscope
+  ];
+  const seqWires = [
+    { id: 'sq1', fromCompId: clk.id, fromPinId: 'out', toCompId: shBi.id, toPinId: 'clk', signal: 0 },
+    { id: 'sq2', fromCompId: shOp.id, fromPinId: 'out', toCompId: shBi.id, toPinId: 'op', signal: 0 },
+    { id: 'sq3', fromCompId: shD.id, fromPinId: 'out', toCompId: shBi.id, toPinId: 'd', signal: 0 },
+    { id: 'pb1', fromCompId: clk.id, fromPinId: 'out', toCompId: burst.id, toPinId: 'clk', signal: 0 },
+    { id: 'pb2', fromCompId: trg.id, fromPinId: 'out', toCompId: burst.id, toPinId: 'trg', signal: 0 },
+    { id: 'mn1', fromCompId: clk.id, fromPinId: 'out', toCompId: mono.id, toPinId: 'clk', signal: 0 },
+    { id: 'mn2', fromCompId: trg.id, fromPinId: 'out', toCompId: mono.id, toPinId: 'trg', signal: 0 },
+    { id: 'fm1', fromCompId: hi.id, fromPinId: 'out', toCompId: fMeter.id, toPinId: 'sig', signal: 0 },
+    { id: 'fm2', fromCompId: clk.id, fromPinId: 'out', toCompId: fMeter.id, toPinId: 'clk', signal: 0 },
+    { id: 'fm3', fromCompId: freqWin.id, fromPinId: 'out', toCompId: fMeter.id, toPinId: 'win', signal: 0 },
+    { id: 'np1', fromCompId: neoIdx.id, fromPinId: 'out', toCompId: neo.id, toPinId: 'idx', signal: 0 },
+    { id: 'np2', fromCompId: neoRgb.id, fromPinId: 'out', toCompId: neo.id, toPinId: 'rgb', signal: 0 },
+    { id: 'np3', fromCompId: hi.id, fromPinId: 'out', toCompId: neo.id, toPinId: 'we', signal: 0 },
+    { id: 'np4', fromCompId: clk.id, fromPinId: 'out', toCompId: neo.id, toPinId: 'clk', signal: 0 },
+    { id: 'sp1', fromCompId: stA.id, fromPinId: 'out', toCompId: stepper.id, toPinId: 'a', signal: 0 },
+    { id: 'sp2', fromCompId: stB.id, fromPinId: 'out', toCompId: stepper.id, toPinId: 'b', signal: 0 },
+    { id: 'xy1', fromCompId: xyX.id, fromPinId: 'out', toCompId: oscope.id, toPinId: 'x', signal: 0 },
+    { id: 'xy2', fromCompId: xyY.id, fromPinId: 'out', toCompId: oscope.id, toPinId: 'y', signal: 0 },
+    { id: 'xy3', fromCompId: hi.id, fromPinId: 'out', toCompId: oscope.id, toPinId: 'pen', signal: 0 },
+    { id: 'xy4', fromCompId: clk.id, fromPinId: 'out', toCompId: oscope.id, toPinId: 'clk', signal: 0 }
+  ];
+  tick(seqComps, seqWires);
+  assert.equal(shBi.pinValues.q, 0x05n);
+  assert.equal(burst.pinValues.busy, 1);
+  assert.equal(mono.pinValues.q, 1);
+  assert.equal(neo.internalState.neoColors![2], 0xFF8800);
+  assert.equal(stepper.pinValues.pos, 1n);
+  assert.equal(oscope.internalState.xyPts!.length, 1);
+
+  // Shift left (op=2 -> 0x05 << 1 = 0x0A), then shift right (op=1 -> 0x0A >> 1 = 0x05)
+  shOp.internalState.value = 2n;
+  tick(seqComps, seqWires);
+  assert.equal(shBi.pinValues.q, 0x0An);
+  shOp.internalState.value = 1n;
+  tick(seqComps, seqWires);
+  assert.equal(shBi.pinValues.q, 0x05n);
+
+  // Presets 20 & 21 build and run cleanly
+  for (const pid of ['bits_to_bus_lab', 'peripherals_iot_lab']) {
+    const preset = PRESET_LIST.find(p => p.id === pid);
+    assert.ok(preset, `Preset ${pid} missing`);
+    const built = buildPresetCircuit(pid);
+    assert.ok(built.components.length >= 4);
+    evaluateCircuitDeterministic(built.components, built.wires, 0.05);
+  }
+});

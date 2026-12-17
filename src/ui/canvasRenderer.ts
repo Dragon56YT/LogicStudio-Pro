@@ -1,9 +1,10 @@
-import { getSplitterChunks, pinWX, pinWY } from '../engine/catalog';
+import { getSplitterChunks, normalizeRayConfig, pinWX, pinWY } from '../engine/catalog';
 import { SEG7_BCD_TABLE } from '../engine/simulator';
 import { FUNNY_SCENES_32 } from '../presets/funnyAnimation32';
 import {
   AppSettings,
   LogicComponent,
+  PinDef,
   PinSignal,
   ThemeId,
   Wire,
@@ -310,12 +311,16 @@ export function drawWires(
   vis: { x0: number; y0: number; x1: number; y1: number },
   fast: boolean
 ): void {
-  const isFast = fast || Boolean(settings.ecoMode || settings.quality === 'eco' || settings.quality === 'low');
+  const isFast = fast || Boolean(settings.ecoMode || settings.quality === 'eco' || settings.quality === 'low') || st.view.zoom < 0.48;
   const compMap = new Map<string, LogicComponent>();
   const compIdx = new Map<string, number>();
+  const compPinMap = new Map<string, Map<string, PinDef>>();
   st.components.forEach((c, i) => {
     compMap.set(c.id, c);
     compIdx.set(c.id, i);
+    const pmap = new Map<string, PinDef>();
+    for (const p of c.pins) pmap.set(p.id, p);
+    compPinMap.set(c.id, pmap);
   });
 
   const pinCount = new Map<string, number>();
@@ -359,8 +364,8 @@ export function drawWires(
     const cFrom = compMap.get(w.fromCompId);
     const cTo = compMap.get(w.toCompId);
     if (!cFrom || !cTo) continue;
-    const pFrom = cFrom.pins.find(p => p.id === w.fromPinId);
-    const pTo = cTo.pins.find(p => p.id === w.toPinId);
+    const pFrom = compPinMap.get(w.fromCompId)?.get(w.fromPinId);
+    const pTo = compPinMap.get(w.toCompId)?.get(w.toPinId);
     if (!pFrom || !pTo) continue;
 
     const geom = getWireGeometry(
@@ -438,7 +443,7 @@ export function drawWires(
       busLabels.push({ x: mid.x, y: mid.y, width: busW, col, alpha: wireAlpha });
     }
 
-    if (on && !isFast && settings.particles && st.simRunning && wireAlpha > 0.3) {
+    if (on && !isFast && settings.particles && st.simRunning && wireAlpha > 0.3 && particles.length < 120) {
       particles.push(geom);
     }
 
@@ -806,9 +811,15 @@ const LABELED_PINS_TYPES = new Set([
   'MIN_MAX_N',
   'POPCOUNT_N',
   'BIN2BCD_N',
+  'BCD2BIN_N',
+  'THERM_ENC_N',
+  'HAMMING74_ENC',
+  'HAMMING74_DEC',
   'REG_N',
   'COUNTER_N',
   'SHIFT_REG_N',
+  'PISO_N',
+  'SIPO_N',
   'TIMER_N',
   'LFSR_N',
   'STACK_LIFO',
@@ -882,7 +893,29 @@ const LABELED_PINS_TYPES = new Set([
   'CRC16_GEN',
   'TEXT_CONSOLE',
   'ANIM32_GPU',
-  'CUSTOM_IC'
+  'CUSTOM_IC',
+  'BITS_TO_BUS',
+  'BUS_TO_BITS',
+  'PULSE_BURST',
+  'DIP_MATRIX_4X4',
+  'BARREL_ROT_N',
+  'NIBBLE_SWAP_N',
+  'TRI_BUS_XCVR',
+  'CLAMP_N',
+  'ADDER_BCD',
+  'FIXED_MUL_Q8',
+  'ONE_HOT_DET_N',
+  'MANCHESTER_ENC',
+  'MANCHESTER_DEC',
+  'ASCII_HEX_ENC',
+  'ASCII_HEX_DEC',
+  'SHIFT_BIDIR_N',
+  'ONE_SHOT_MONO',
+  'FREQ_METER_N',
+  'SEG14_DISPLAY',
+  'NEOPIXEL_STRIP',
+  'STEPPER_DRV',
+  'OSCOPE_XY'
 ]);
 
 export function drawComponent(
@@ -901,11 +934,29 @@ export function drawComponent(
   const pv = comp.pinValues;
   const st = comp.internalState;
   const b = Math.max(1, Math.min(64, comp.bits || 1));
+  const skipShadows = lowDetail || zoom < 0.55;
+  const macroLod = zoom < 0.34;
 
   ctx.save();
   ctx.translate(comp.x, comp.y);
   const scale = comp.spawnScale || 1;
   if (scale !== 1) ctx.scale(scale, scale);
+
+  if (macroLod && comp.type !== 'VGA_SCREEN' && comp.type !== 'ANIM32_GPU') {
+    roundRectPath(ctx, -comp.w / 2, -comp.h / 2, comp.w, comp.h, 8);
+    ctx.fillStyle = th.compFill;
+    ctx.fill();
+    ctx.strokeStyle = comp.unstable ? th.sigErr : isSelected ? th.compSelected : th.compStroke;
+    ctx.lineWidth = isSelected ? 2.5 : 1.5;
+    ctx.stroke();
+    ctx.fillStyle = th.compText;
+    ctx.font = '800 11px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(comp.label || comp.type, 0, 0, Math.max(24, comp.w - 10));
+    ctx.restore();
+    return;
+  }
 
   const oriented = comp.type !== 'LABEL' && ((comp.rot || 0) % 4 !== 0 || comp.flip);
   let origFillText: CanvasRenderingContext2D['fillText'] | null = null;
@@ -952,7 +1003,7 @@ export function drawComponent(
     const sig = isOut ? pv.in0 : pv.out;
     const on = isSignalNonZero(sig);
     ctx.save();
-    if (on) {
+    if (on && !skipShadows) {
       ctx.shadowColor = th.sig1;
       ctx.shadowBlur = 10;
     }
@@ -993,8 +1044,10 @@ export function drawComponent(
       ctx.strokeStyle = th.compSelected;
       ctx.lineWidth = 1.4;
       ctx.setLineDash([5, 4]);
-      ctx.shadowColor = th.compSelected;
-      ctx.shadowBlur = 10;
+      if (!skipShadows) {
+        ctx.shadowColor = th.compSelected;
+        ctx.shadowBlur = 10;
+      }
       ctx.stroke();
       ctx.shadowBlur = 0;
       ctx.setLineDash([]);
@@ -1002,7 +1055,7 @@ export function drawComponent(
   } else {
     roundRectPath(ctx, -comp.w / 2, -comp.h / 2, comp.w, comp.h, 10);
     ctx.fillStyle = th.compFill;
-    if (isSelected) {
+    if (isSelected && !skipShadows) {
       ctx.shadowColor = th.compSelected;
       ctx.shadowBlur = 14;
     }
@@ -1354,30 +1407,31 @@ export function drawComponent(
     }
 
     case 'LED_BAR_8': {
-      const nb = b >= 16 ? 16 : 8;
+      const nb = b >= 32 ? 32 : b >= 16 ? 16 : b <= 4 ? 4 : 8;
       const barCol = (LED_PALETTE[comp.color] || LED_PALETTE.cyan).hex;
       const raw = toUintN(pv.d, nb);
       const xStart = -comp.w / 2 + 24;
       const avail = comp.w - 32;
       const step = avail / nb;
-      const segW = Math.max(4, step - 3);
+      const segW = Math.max(2.5, step - (nb >= 32 ? 1.5 : 3));
       for (let idx = 0; idx < nb; idx++) {
         const bitPos = nb - 1 - idx;
         const on = ((raw >> BigInt(bitPos)) & 1n) === 1n;
         const px = xStart + idx * step;
         ctx.save();
-        if (on) {
+        if (on && !skipShadows) {
           ctx.shadowColor = barCol;
           ctx.shadowBlur = 8;
         }
         ctx.fillStyle = on ? barCol : 'rgba(100,116,139,0.22)';
-        roundRectPath(ctx, px, -11, segW, 22, 2.5);
+        roundRectPath(ctx, px, -11, segW, 22, nb >= 32 ? 1.5 : 2.5);
         ctx.fill();
         ctx.restore();
       }
       ctx.fillStyle = th.subText;
       ctx.font = '700 7.5px monospace';
-      ctx.fillText(`BAR ${nb}b · ${formatSignalHex(raw, nb)}`, 8, 18);
+      const hexS = formatSignalHex(raw, nb);
+      ctx.fillText(`BAR ${nb}b · ${hexS.length > 10 ? '…' + hexS.slice(-8) : hexS}`, 8, 18);
       break;
     }
 
@@ -1514,19 +1568,29 @@ export function drawComponent(
     }
 
     case 'RAYCAST_CORE': {
-      ctx.fillStyle = th.sig1;
-      ctx.font = '800 10.5px monospace';
-      ctx.fillText('RAYCAST 3D', 0, -comp.h / 2 + 14);
-      ctx.fillStyle = th.compText;
-      ctx.font = '700 9px monospace';
+      const cfg = normalizeRayConfig(comp.rayConfig);
+      const modeTag =
+        cfg.mode === 'explorer' ? 'EXPLR' : cfg.mode === 'architectural' ? 'ARCH' : cfg.mode === 'radar_depth' ? 'DEPTH' : 'FPS';
       const px = ((st.rcX as number) ?? 2.5).toFixed(1);
       const py = ((st.rcY as number) ?? 2.5).toFixed(1);
-      ctx.fillText(`POS ${px},${py}`, 0, -10);
-      ctx.fillStyle = th.warn;
-      ctx.fillText(`KILLS: ${(st.rcKills as number) || 0}`, 0, 8);
+      const angDeg = Math.round((((((st.rcAng as number) ?? 0.45) * 180) / Math.PI) % 360 + 360) % 360);
+      const hitDist = ((st.rcHitDist as number) ?? 4.0).toFixed(1);
+      ctx.fillStyle = th.sig1;
+      ctx.font = '800 10px monospace';
+      ctx.fillText('RAYCAST 3D', 0, -comp.h / 2 + 13);
       ctx.fillStyle = th.subText;
       ctx.font = '700 8px monospace';
-      ctx.fillText(`COL ${Number(st.rcColIdx || 0)}/64`, 0, 26);
+      ctx.fillText(`${modeTag} · ${cfg.fovDeg}° · ${cfg.palette.toUpperCase()}`, 0, -comp.h / 2 + 26);
+      ctx.fillStyle = th.compText;
+      ctx.font = '700 8.5px monospace';
+      ctx.fillText(`POS ${px},${py}`, 0, -6);
+      ctx.fillText(`ANG ${angDeg}° · D:${hitDist}`, 0, 8);
+      ctx.fillStyle = cfg.mode === 'fps' ? th.warn : th.sig1;
+      ctx.fillText(
+        cfg.mode === 'fps' ? `KILLS: ${(st.rcKills as number) || 0}` : `COL ${Number(st.rcColIdx || 0)}/64`,
+        0,
+        24
+      );
       break;
     }
 
@@ -2230,6 +2294,295 @@ export function drawComponent(
       break;
     }
 
+    case 'BITS_TO_BUS':
+    case 'BUS_TO_BITS': {
+      const isPack = comp.type === 'BITS_TO_BUS';
+      const val = isPack ? pv.bus ?? 0n : pv.bus ?? 0n;
+      const valStr = formatSignalCompact(val, b);
+      ctx.fillStyle = th.compText;
+      ctx.font = '800 9px monospace';
+      ctx.fillText(isPack ? `${b}×1b→${b}b` : `${b}b→${b}×1b`, 0, -16);
+      ctx.fillStyle = th.subText;
+      ctx.font = '700 8px monospace';
+      ctx.fillText(comp.msbFirst ? 'ORD: MSB' : 'ORD: LSB', 0, -3);
+      ctx.fillStyle = th.sig1;
+      ctx.font = `800 ${valStr.length > 7 ? 8.5 : 10}px monospace`;
+      ctx.fillText(valStr.length > 8 ? `…${valStr.slice(-6)}` : valStr, 0, 13);
+      break;
+    }
+
+    case 'SCHMITT_TRIG': {
+      const outOn = isSignalNonZero(pv.out);
+      ctx.strokeStyle = outOn ? th.sig1 : th.compText;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-22, -14);
+      ctx.lineTo(14, 0);
+      ctx.lineTo(-22, 14);
+      ctx.closePath();
+      ctx.stroke();
+      // Classic hysteresis symbol inside triangle
+      ctx.strokeStyle = th.sig1;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-16, 4);
+      ctx.lineTo(-10, 4);
+      ctx.lineTo(-10, -4);
+      ctx.lineTo(-4, -4);
+      ctx.moveTo(-12, 4);
+      ctx.lineTo(-12, -4);
+      ctx.lineTo(-7, -4);
+      ctx.stroke();
+      break;
+    }
+
+    case 'DIP_MATRIX_4X4': {
+      const activeKey = Number(st.keypadVal || 0) & 15;
+      const isDown = Boolean(st.keypadDown);
+      ctx.fillStyle = th.compText;
+      ctx.font = '800 8.5px monospace';
+      ctx.fillText('KEYPAD 4×4', -14, -comp.h / 2 + 11);
+      const startX = -52;
+      const startY = -38;
+      const cellW = 19;
+      const cellH = 19;
+      const gap = 3;
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 4; c++) {
+          const idx = r * 4 + c;
+          const x = startX + c * (cellW + gap);
+          const y = startY + r * (cellH + gap);
+          const lit = isDown && activeKey === idx;
+          roundRectPath(ctx, x, y, cellW, cellH, 4);
+          ctx.fillStyle = lit ? th.sig1 : th.pinFill;
+          ctx.fill();
+          ctx.strokeStyle = lit ? '#ffffff' : th.pinStroke;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = lit ? '#04121b' : th.compText;
+          ctx.font = '800 9.5px monospace';
+          ctx.fillText(idx.toString(16).toUpperCase(), x + cellW / 2, y + cellH / 2 + 0.5);
+        }
+      }
+      break;
+    }
+
+    case 'SEG14_DISPLAY': {
+      const code = Number(toUintN(pv.char, 8)) & 0xff;
+      const ch = code >= 32 && code <= 126 ? String.fromCharCode(code).toUpperCase() : ' ';
+      const dpOn = bit(pv.dp) === 1;
+      const ledCol = (LED_PALETTE[comp.color] || LED_PALETTE.amber).hex;
+      // Dark display bezel
+      roundRectPath(ctx, -28, -46, 72, 92, 6);
+      ctx.fillStyle = '#050a14';
+      ctx.fill();
+      ctx.strokeStyle = th.pinStroke;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+
+      // 14-segment mask [a,b,c,d,e,f,g1,g2,h,j,k,l,m,n]
+      // indices: 0=top(a), 1=topR(b), 2=botR(c), 3=bot(d), 4=botL(e), 5=topL(f), 6=midL(g1), 7=midR(g2),
+      // 8=diagTL(h), 9=vertTop(j), 10=diagTR(k), 11=diagBL(l), 12=vertBot(m), 13=diagBR(n)
+      const SEG14_MAP: Record<string, number[]> = {
+        '0': [0, 1, 2, 3, 4, 5, 10, 11],
+        '1': [1, 2, 10],
+        '2': [0, 1, 6, 7, 4, 3],
+        '3': [0, 1, 2, 3, 7],
+        '4': [5, 6, 7, 1, 2],
+        '5': [0, 5, 6, 13, 3],
+        '6': [0, 5, 4, 3, 2, 6, 7],
+        '7': [0, 10, 12],
+        '8': [0, 1, 2, 3, 4, 5, 6, 7],
+        '9': [0, 1, 2, 3, 5, 6, 7],
+        A: [0, 1, 2, 4, 5, 6, 7],
+        B: [0, 1, 2, 3, 7, 9, 12],
+        C: [0, 5, 4, 3],
+        D: [0, 1, 2, 3, 9, 12],
+        E: [0, 5, 4, 3, 6],
+        F: [0, 5, 4, 6],
+        G: [0, 5, 4, 3, 2, 7],
+        H: [5, 4, 1, 2, 6, 7],
+        I: [0, 3, 9, 12],
+        J: [1, 2, 3, 4],
+        K: [5, 4, 6, 10, 13],
+        L: [5, 4, 3],
+        M: [5, 4, 1, 2, 8, 10],
+        N: [5, 4, 1, 2, 8, 13],
+        O: [0, 1, 2, 3, 4, 5],
+        P: [0, 1, 5, 4, 6, 7],
+        Q: [0, 1, 2, 3, 4, 5, 13],
+        R: [0, 1, 5, 4, 6, 7, 13],
+        S: [0, 5, 6, 7, 2, 3],
+        T: [0, 9, 12],
+        U: [5, 4, 3, 2, 1],
+        V: [5, 4, 10, 11],
+        W: [5, 4, 1, 2, 11, 13],
+        X: [8, 10, 11, 13],
+        Y: [8, 10, 12],
+        Z: [0, 10, 11, 3],
+        '+': [6, 7, 9, 12],
+        '-': [6, 7],
+        '*': [6, 7, 8, 9, 10, 11, 12, 13],
+        '/': [10, 11],
+        '=': [6, 7, 3],
+        _: [3],
+        '?': [0, 1, 7, 12]
+      };
+      const active = new Set(SEG14_MAP[ch] || (code >= 33 ? [8, 10, 11, 13] : []));
+      const xL = -10, xM = 8, xR = 26;
+      const yT = -32, yM = 0, yB = 32;
+      const segs: Array<[number, number, number, number]> = [
+        [xL + 2, yT, xR - 2, yT],      // 0 a
+        [xR, yT + 2, xR, yM - 2],      // 1 b
+        [xR, yM + 2, xR, yB - 2],      // 2 c
+        [xL + 2, yB, xR - 2, yB],      // 3 d
+        [xL, yM + 2, xL, yB - 2],      // 4 e
+        [xL, yT + 2, xL, yM - 2],      // 5 f
+        [xL + 2, yM, xM - 2, yM],      // 6 g1
+        [xM + 2, yM, xR - 2, yM],      // 7 g2
+        [xL + 3, yT + 3, xM - 2, yM - 3], // 8 h
+        [xM, yT + 2, xM, yM - 2],      // 9 j
+        [xR - 3, yT + 3, xM + 2, yM - 3], // 10 k
+        [xL + 3, yB - 3, xM - 2, yM + 3], // 11 l
+        [xM, yM + 2, xM, yB - 2],      // 12 m
+        [xR - 3, yB - 3, xM + 2, yM + 3]  // 13 n
+      ];
+      ctx.lineCap = 'round';
+      segs.forEach(([sx0, sy0, sx1, sy1], idx) => {
+        const on = active.has(idx);
+        ctx.beginPath();
+        ctx.moveTo(sx0, sy0);
+        ctx.lineTo(sx1, sy1);
+        ctx.strokeStyle = on ? ledCol : 'rgba(148,163,184,0.14)';
+        ctx.lineWidth = on ? 3.2 : 1.5;
+        ctx.stroke();
+      });
+      ctx.beginPath();
+      ctx.arc(xR + 8, yB, 3, 0, Math.PI * 2);
+      ctx.fillStyle = dpOn ? ledCol : 'rgba(148,163,184,0.16)';
+      ctx.fill();
+      ctx.fillStyle = th.subText;
+      ctx.font = '700 7.5px monospace';
+      ctx.fillText(`ASC 0x${code.toString(16).toUpperCase().padStart(2, '0')}`, 8, -comp.h / 2 + 10);
+      break;
+    }
+
+    case 'NEOPIXEL_STRIP': {
+      const cols = Array.isArray(st.neoColors) ? st.neoColors : [0, 0, 0, 0, 0, 0, 0, 0];
+      ctx.fillStyle = th.compText;
+      ctx.font = '800 9px monospace';
+      ctx.fillText('NEOPIXEL 8×RGB', 14, -comp.h / 2 + 12);
+      for (let i = 0; i < 8; i++) {
+        const rgb = Number(cols[i] || 0) & 0xffffff;
+        const r = (rgb >> 16) & 0xff;
+        const g = (rgb >> 8) & 0xff;
+        const bl = rgb & 0xff;
+        const cx = -52 + i * 20;
+        const cy = 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = rgb > 0 ? `rgb(${r},${g},${bl})` : '#0b1220';
+        ctx.fill();
+        ctx.strokeStyle = rgb > 0 ? '#ffffff' : th.pinStroke;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 'STEPPER_DRV': {
+      const pos = Number(st.stepPos || 0);
+      const deg = Math.round(((pos % 24) / 24) * 360);
+      const rad = ((pos % 24) / 24) * Math.PI * 2 - Math.PI / 2;
+      const cx = 8;
+      const cy = 0;
+      ctx.fillStyle = th.compText;
+      ctx.font = '800 8.5px monospace';
+      ctx.fillText(`STEP ${deg}°`, cx, -comp.h / 2 + 12);
+      ctx.beginPath();
+      ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+      ctx.fillStyle = '#070e1c';
+      ctx.fill();
+      ctx.strokeStyle = th.pinStroke;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      // 4 phase coils
+      const coils: Array<[number, number, number]> = [
+        [cx, cy - 24, bit(pv.a)],
+        [cx + 24, cy, bit(pv.b)],
+        [cx, cy + 24, bit(pv.an)],
+        [cx - 24, cy, bit(pv.bn)]
+      ];
+      coils.forEach(([px, py, on]) => {
+        ctx.beginPath();
+        ctx.arc(px, py, 3.8, 0, Math.PI * 2);
+        ctx.fillStyle = on ? th.sig1 : th.pinFill;
+        ctx.fill();
+      });
+      // Rotor needle
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(rad) * 18, cy + Math.sin(rad) * 18);
+      ctx.strokeStyle = th.warn;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fillStyle = th.sig1;
+      ctx.fill();
+      break;
+    }
+
+    case 'OSCOPE_XY': {
+      const pts = Array.isArray(st.xyPts) ? st.xyPts : [];
+      const ledCol = (LED_PALETTE[comp.color] || LED_PALETTE.cyan).hex;
+      const sx = -24;
+      const sy = -54;
+      const sw = 92;
+      const sh = 92;
+      roundRectPath(ctx, sx, sy, sw, sh, 6);
+      ctx.fillStyle = '#030912';
+      ctx.fill();
+      ctx.strokeStyle = ledCol;
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      // Crosshair axes
+      ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+      ctx.lineWidth = 0.8;
+      ctx.beginPath();
+      ctx.moveTo(sx + sw / 2, sy + 2);
+      ctx.lineTo(sx + sw / 2, sy + sh - 2);
+      ctx.moveTo(sx + 2, sy + sh / 2);
+      ctx.lineTo(sx + sw - 2, sy + sh / 2);
+      ctx.stroke();
+      if (pts.length > 0) {
+        ctx.strokeStyle = ledCol;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          const px = p & 63;
+          const py = (p >> 6) & 63;
+          const vx = sx + 4 + (px / 63) * (sw - 8);
+          const vy = sy + sh - 4 - (py / 63) * (sh - 8);
+          if (i === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.stroke();
+        const last = pts[pts.length - 1];
+        const lvx = sx + 4 + ((last & 63) / 63) * (sw - 8);
+        const lvy = sy + sh - 4 - (((last >> 6) & 63) / 63) * (sh - 8);
+        ctx.beginPath();
+        ctx.arc(lvx, lvy, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
+      ctx.fillStyle = th.subText;
+      ctx.font = '700 8px monospace';
+      ctx.fillText(`XY SCOPE · ${pts.length}p`, sx + sw / 2, comp.h / 2 - 12);
+      break;
+    }
+
     case 'AND':
     case 'NAND':
     case 'OR':
@@ -2269,6 +2622,10 @@ export function drawComponent(
         MIN_MAX_N: ['≶', `${b}b`],
         POPCOUNT_N: ['Σ1', `${b}b`],
         BIN2BCD_N: ['B>10', 'BCD'],
+        BCD2BIN_N: ['10>B', 'BIN'],
+        THERM_ENC_N: ['▮▯', `${b}b`],
+        HAMMING74_ENC: ['ECC', '7,4 E'],
+        HAMMING74_DEC: ['ECC', '7,4 D'],
         COMP_2: ['=', 'CMP2'],
         COMP_4: ['=', 'CMP4'],
         COMP_N: ['=', `${b}b`],
@@ -2305,12 +2662,29 @@ export function drawComponent(
         COUNTER_BCD: ['BCD', '÷10'],
         SHIFT_REG_4: ['SHR', '→'],
         SHIFT_REG_N: ['SHR', `${b}b`],
+        PISO_N: ['P→S', `${b}b`],
+        SIPO_N: ['S→P', `${b}b`],
         FREQ_DIV: ['÷N', 'DIV'],
         TIMER_N: ['TMR', `${b}b`],
         LFSR_4: ['LFSR', '4b'],
         LFSR_N: ['LFSR', `${b}b`],
         STACK_LIFO: ['LIFO', `${b}b`],
-        PROBE: ['CH', b > 1 ? `${b}b` : '']
+        PROBE: ['CH', b > 1 ? `${b}b` : ''],
+        PULSE_BURST: [`×${comp.modBase ?? 4}`, 'BURST'],
+        BARREL_ROT_N: ['⟲⟳', `${b}b`],
+        NIBBLE_SWAP_N: ['⇄', `${b}b`],
+        TRI_BUS_XCVR: ['⇄3S', `${b}b`],
+        CLAMP_N: ['[ ]', `CLP ${b}b`],
+        ADDER_BCD: ['+10', 'BCD'],
+        FIXED_MUL_Q8: ['Q8.8', 'MUL'],
+        ONE_HOT_DET_N: ['1HOT', `${b}b`],
+        MANCHESTER_ENC: ['M-TX', 'IEEE'],
+        MANCHESTER_DEC: ['M-RX', 'IEEE'],
+        ASCII_HEX_ENC: ['H→A', 'ASC'],
+        ASCII_HEX_DEC: ['A→H', 'HEX'],
+        SHIFT_BIDIR_N: ['⇄SH', `${b}b`],
+        ONE_SHOT_MONO: ['MONO', `${b}b`],
+        FREQ_METER_N: ['HZ', `${b}b`]
       };
       const sym = SYM[comp.type];
       ctx.fillStyle = comp.type === 'CUSTOM_IC' ? th.sig1 : th.compText;
@@ -2323,8 +2697,9 @@ export function drawComponent(
           ctx.fillText(sym[1], 0, 12);
         }
         // Live numeric readout on N-bit sequential chips
-        if (['REG_N', 'COUNTER_N', 'SHIFT_REG_N', 'TIMER_N', 'LFSR_N', 'STACK_LIFO'].includes(comp.type)) {
-          const val = formatSignalCompact(pv.q ?? 0n, b);
+        if (['REG_N', 'COUNTER_N', 'SHIFT_REG_N', 'SIPO_N', 'TIMER_N', 'LFSR_N', 'STACK_LIFO', 'SHIFT_BIDIR_N', 'FREQ_METER_N', 'ONE_SHOT_MONO'].includes(comp.type)) {
+          const readoutPin = comp.type === 'FREQ_METER_N' ? pv.freq : comp.type === 'ONE_SHOT_MONO' ? pv.rem : pv.q;
+          const val = formatSignalCompact(readoutPin ?? 0n, b);
           ctx.fillStyle = th.sig1;
           ctx.font = '800 10px monospace';
           ctx.fillText(val.length > 9 ? `…${val.slice(-7)}` : val, 0, comp.h / 2 - 12);

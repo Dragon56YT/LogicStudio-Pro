@@ -98,6 +98,36 @@ export const LS_TYPE_ALIASES: Record<string, string> = {
   BCD4: 'BIN2BCD_N',
   STEPPER: 'NUM_STEPPER',
   MAC: 'MAC_N',
+  BITS2BUS: 'BITS_TO_BUS',
+  PIN2BUS: 'BITS_TO_BUS',
+  PINS2BUS: 'BITS_TO_BUS',
+  BUS2BITS: 'BUS_TO_BITS',
+  BUS2PIN: 'BUS_TO_BITS',
+  BUS2PINS: 'BUS_TO_BITS',
+  BROT: 'BARREL_ROT_N',
+  BSWAP: 'NIBBLE_SWAP_N',
+  XCVR: 'TRI_BUS_XCVR',
+  BURST: 'PULSE_BURST',
+  KEYPAD4X4: 'DIP_MATRIX_4X4',
+  KEY4X4: 'DIP_MATRIX_4X4',
+  SCHMITT: 'SCHMITT_TRIG',
+  ONEHOT: 'ONE_HOT_DET_N',
+  CLAMP: 'CLAMP_N',
+  BCDADD: 'ADDER_BCD',
+  Q8MUL: 'FIXED_MUL_Q8',
+  MANENC: 'MANCHESTER_ENC',
+  MANDEC: 'MANCHESTER_DEC',
+  HEX2ASC: 'ASCII_HEX_ENC',
+  ASC2HEX: 'ASCII_HEX_DEC',
+  SHIFTBIDIR: 'SHIFT_BIDIR_N',
+  MONOSH: 'ONE_SHOT_MONO',
+  FREQCNT: 'FREQ_METER_N',
+  SEG14: 'SEG14_DISPLAY',
+  NEOPIXEL: 'NEOPIXEL_STRIP',
+  NEO8: 'NEOPIXEL_STRIP',
+  STEPPER_M: 'STEPPER_DRV',
+  XY_SCOPE: 'OSCOPE_XY',
+  XY: 'OSCOPE_XY',
   PWM: 'PWM_GEN',
   RING: 'RING_CNT',
   JOHNSON: 'RING_CNT',
@@ -138,7 +168,17 @@ export const LS_TYPE_ALIASES: Record<string, string> = {
   TERM: 'TEXT_CONSOLE',
   VU: 'VU_METER_N',
   VUMETER: 'VU_METER_N',
-  ANIM32: 'ANIM32_GPU'
+  ANIM32: 'ANIM32_GPU',
+  // Compañeros / inversos 1.0
+  BCD2BIN: 'BCD2BIN_N',
+  THERM: 'THERM_ENC_N',
+  THERMOMETER: 'THERM_ENC_N',
+  HAMMING_ENC: 'HAMMING74_ENC',
+  HAMENC: 'HAMMING74_ENC',
+  HAMMING_DEC: 'HAMMING74_DEC',
+  HAMDEC: 'HAMMING74_DEC',
+  PISO: 'PISO_N',
+  SIPO: 'SIPO_N'
 };
 
 export const LS_EXAMPLES: Record<string, string> = {
@@ -1041,12 +1081,16 @@ export function compileLogicScript(
         fail('bits debe ser un entero entre 1 y 64', 'Ejemplos: bits=1, bits=6 (para coordenadas 0..63), bits=8, bits=16, bits=32, bits=64.');
       } else if (type === 'DIP_SWITCH' && (b < 4 || b > 16)) {
         fail('DIP_SWITCH admite bits entre 4 y 16');
-      } else if ((type === 'SPLITTER' || type === 'MERGER') && b < 2) {
+      } else if ((type === 'SPLITTER' || type === 'MERGER' || type === 'BITS_TO_BUS' || type === 'BUS_TO_BITS') && b < 2) {
         fail(`${type} requiere al menos bits=2`);
-      } else if (type === 'LED_BAR_8' && b !== 8 && b !== 16) {
-        fail('LED_BAR_8 admite bits=8 o bits=16');
-      } else if (type === 'BIN2BCD_N' && (b < 4 || b > 16)) {
-        fail('BIN2BCD_N admite bits entre 4 y 16');
+      } else if (type === 'LED_BAR_8' && b !== 4 && b !== 8 && b !== 16 && b !== 32) {
+        fail('LED_BAR_8 admite bits=4, bits=8, bits=16 o bits=32');
+      } else if ((type === 'BIN2BCD_N' || type === 'BCD2BIN_N') && (b < 4 || b > 16)) {
+        fail(`${type} admite bits entre 4 y 16`);
+      } else if (type === 'THERM_ENC_N' && (b < 4 || b > 32)) {
+        fail('THERM_ENC_N admite bits entre 4 y 32');
+      } else if ((type === 'PISO_N' || type === 'SIPO_N') && b < 2) {
+        fail(`${type} requiere al menos bits=2`);
       } else {
         co.bits = b;
       }
@@ -1095,6 +1139,7 @@ export function compileLogicScript(
       }
     }
     if (o.signed) co.signedMode = o.signed === '1' || o.signed === 'true';
+    if (o.msbfirst || o.msb) co.msbFirst = (o.msbfirst || o.msb) === '1' || (o.msbfirst || o.msb) === 'true';
     if (o.hz) {
       const k = parseFloat(o.hz);
       if (!(k > 0 && k <= 100000)) fail('hz debe estar entre 0 y 100000');
@@ -1350,7 +1395,7 @@ export function formatLogicScriptDiagnosticsForAI(
 ): string {
   const lines = script.split(/\r?\n/);
   const out: string[] = [
-    'Necesito corregir un error en mi script de LogicScript v2 (simulador LogicStudio Pro Beta 0.4).',
+    'Necesito corregir un error en mi script de LogicScript v2 (simulador LogicStudio Pro 1.0).',
     ''
   ];
   if (errors.length) {
@@ -1387,7 +1432,7 @@ export function exportCircuitToLogicScript(components: LogicComponent[], wires: 
     alias.set(c.id, a);
   });
 
-  const lines = ['# LogicScript exportado desde LogicStudio Pro Beta 0.4', ''];
+  const lines = ['# LogicScript exportado desde LogicStudio Pro 1.0', ''];
   const colorTypes = new Set(['LED', 'SEG7_DISPLAY', 'SEG7_MULTI', 'HEX_DISPLAY', 'HEX_DISPLAY_N', 'DEC_DISPLAY_N', 'LED_BAR_4', 'LED_BAR_8', 'LCD_TEXT']);
   components.forEach(c => {
     if (c.type === 'CUSTOM_IC') {
@@ -1485,7 +1530,7 @@ export function generateLogicScriptAIPrompt(): string {
     .join('\n');
 
   return [
-    'Eres un ingeniero experto en arquitectura de computadores y diseño digital para el simulador "LogicStudio Pro Beta 0.4".',
+    'Eres un ingeniero experto en arquitectura de computadores y diseño digital para el simulador "LogicStudio Pro 1.0".',
     'Tu tarea es transformar la petición del usuario en un circuito completo, limpio y 100% válido en LogicScript v2.',
     '',
     '## REGLAS CRÍTICAS DE VALIDACIÓN (NO COMETAS ESTOS ERRORES)',

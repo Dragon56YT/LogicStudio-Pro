@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../i18n';
 import { StudioActions, StudioUIState } from '../studioTypes';
 import { ModalShell } from './ModalShell';
 
@@ -9,6 +10,7 @@ interface TruthTableModalProps {
 
 export const TruthTableModal: React.FC<TruthTableModalProps> = ({ state, actions }) => {
   const open = state.activeModal === 'truth-table-modal';
+  const lang = state.language;
   const tt = state.truthTable;
 
   return (
@@ -16,18 +18,20 @@ export const TruthTableModal: React.FC<TruthTableModalProps> = ({ state, actions
       id="truth-table-modal"
       open={open}
       onClose={actions.closeModal}
-      title={<span>Tabla de Verdad Automática</span>}
-      closeLabel="Cerrar tabla de verdad"
+      title={<span>{t(lang, 'tt.title')}</span>}
+      closeLabel={t(lang, 'common.close')}
       wide
       footer={
         <button type="button" className="btn btn-accent" onClick={actions.closeModal}>
-          Cerrar
+          {t(lang, 'common.close')}
         </button>
       }
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
         <span id="tt-info-text" style={{ color: 'var(--text-secondary)', fontSize: 12 }}>
-          Haz clic en cualquier fila para inyectar esa combinación directamente en el circuito.
+          {lang === 'en'
+            ? 'Click any row to inject that input combination directly into the live circuit.'
+            : 'Haz clic en cualquier fila para inyectar esa combinación directamente en el circuito.'}
         </span>
         <button
           id="btn-export-tt-csv"
@@ -36,15 +40,16 @@ export const TruthTableModal: React.FC<TruthTableModalProps> = ({ state, actions
           disabled={!tt}
           onClick={actions.exportTruthTableCsv}
         >
-          Descargar CSV
+          {t(lang, 'tt.csv')}
         </button>
       </div>
 
       <div id="tt-container" className="tt-table-wrap">
         {!tt ? (
           <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-secondary)' }}>
-            Necesitas al menos una entrada (<span className="mono">SWITCH/BUTTON</span>) y una salida (
-            <span className="mono">LED/PROBE</span>) en el lienzo.
+            {lang === 'en'
+              ? 'Add at least one input (SWITCH/BUTTON) and one output (LED/PROBE) to the canvas.'
+              : 'Necesitas al menos una entrada (SWITCH/BUTTON) y una salida (LED/PROBE) en el lienzo.'}
           </div>
         ) : (
           <table className="tt-table">
@@ -64,7 +69,6 @@ export const TruthTableModal: React.FC<TruthTableModalProps> = ({ state, actions
               {tt.rows.map((row, rIdx) => (
                 <tr
                   key={rIdx}
-                  title="Clic para probar esta fila en el circuito"
                   onClick={() => actions.injectTruthTableRow(tt.usedInputIds, row.inBits)}
                 >
                   {row.inBits.map((bv, idx) => (
