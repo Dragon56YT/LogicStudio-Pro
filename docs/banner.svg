@@ -39,6 +39,6 @@
   <text x="60" y="130" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="84" font-weight="800" fill="url(#title)">LogicStudio Pro</text>
   <text x="62" y="180" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="28" fill="#cbd5e1">Simulador interactivo de electrónica digital · 1 a 64 bits</text>
   <rect x="62" y="210" width="150" height="40" rx="20" fill="#22d3ee" opacity="0.15" stroke="#22d3ee" stroke-width="2"/>
-  <text x="137" y="237" text-anchor="middle" font-family="Consolas, monospace" font-size="20" font-weight="700" fill="#22d3ee">Beta 0.4</text>
+  <text x="137" y="237" text-anchor="middle" font-family="Consolas, monospace" font-size="20" font-weight="700" fill="#22d3ee">v1.0</text>
   <text x="62" y="282" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="20" fill="#64748b">by Alejandro Arbós Gómez</text>
 </svg>
